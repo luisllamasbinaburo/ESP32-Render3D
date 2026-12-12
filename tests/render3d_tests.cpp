@@ -1,0 +1,31 @@
+#include "Render3D.h"
+#include <cstdio>
+#include <algorithm>
+#include <vector>
+using namespace render3d;
+#define CHECK(x) do { if(!(x)) { std::fprintf(stderr,"Failure at line %d: %s\n",__LINE__,#x); return 1; } } while(0)
+int main() {
+    Renderer r; CHECK(!r.begin(0,0)); CHECK(r.begin(160,90));
+    OwnedMesh sphere,torus; CHECK(!sphere.sphere(2,2)); CHECK(sphere.sphere(20,32)); CHECK(torus.torus());
+    Settings s; s.shadow=false;
+    for(int m=0;m<3;m++) { s.shading=static_cast<Shading>(m); CHECK(r.draw(sphere.view(),.7f,.4f,s)); CHECK(r.stats().pixels>500); CHECK(r.stats().culled>0); }
+    // The front-facing normal must receive more light than the background.
+    s.light={0,0,1}; s.shading=Shading::Phong; CHECK(r.draw(sphere.view(),0,0,s));
+    CHECK((r.pixels()[42*160+80]&31) > (r.pixels()[0]&31));
+    s.light={-.45f,.75f,1.f};
+    CHECK(r.draw(torus.view(),.7f,.4f,s)); CHECK(r.stats().pixels>300);
+    // Occlusion must be independent of triangle submission order.
+    Vertex overlap[]={{{-.7f,-.7f,0},{0,0,1}},{{.7f,-.7f,0},{0,0,1}},{{0,.7f,0},{0,0,1}},
+                      {{-.7f,-.7f,.4f},{0,1,0}},{{.7f,-.7f,.4f},{0,1,0}},{{0,.7f,.4f},{0,1,0}}};
+    Triangle nearFirst[]={{3,4,5},{0,1,2}}, farFirst[]={{0,1,2},{3,4,5}};
+    Mesh first={overlap,6,nearFirst,2}, second={overlap,6,farFirst,2};
+    s.cullBackfaces=false; s.shading=Shading::Phong;
+    CHECK(r.draw(first,0,0,s)); std::vector<uint16_t> result(r.pixels(),r.pixels()+160*90);
+    CHECK(r.draw(second,0,0,s)); CHECK(std::equal(result.begin(),result.end(),r.pixels()));
+    CHECK(r.draw(sphere.view(),.7f,.4f,s)); result.assign(r.pixels(),r.pixels()+160*90);
+    s.shadow=true; CHECK(r.draw(sphere.view(),.7f,.4f,s));
+    CHECK(!std::equal(result.begin(),result.end(),r.pixels())); CHECK(r.stats().pixels>500);
+    Vertex v[3]={{{0,0,0},{0,0,1}},{{.5f,0,0},{0,0,1}},{{0,.5f,0},{0,0,1}}};
+    Triangle bad[]={{0,1,3}}; Mesh invalid={v,3,bad,1}; CHECK(!r.draw(invalid,0,0,s));
+    CHECK(r.memoryBytes()>=160u*90u*4u);
+}
