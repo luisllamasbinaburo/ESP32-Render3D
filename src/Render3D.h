@@ -20,6 +20,7 @@ struct Settings {
     float rim=0, zoom=1;
     bool softShadow=false;
     uint8_t gloss=4; // exponent 2^gloss
+    float reflection=0; // 0..1, procedural studio environment
 };
 struct UV { float u,v; };
 struct Texture {
@@ -33,6 +34,7 @@ struct Instance {
     float scale=1, yaw=0, pitch=0, roll=0;
     const UV* uv=nullptr; // One pair per vertex. Texture coordinates repeat.
     Texture texture{};
+    Texture normalMap{}; // RGB565 object-space normals, Phong only
 };
 struct Stats { uint32_t triangles=0, culled=0, pixels=0; };
 
@@ -59,7 +61,8 @@ private:
     void clearFrame();
     void blurShadow();
     bool render(const Instance& object,bool receiverOnly,bool opaqueOnly);
-    Texture texture_{};
+    Texture texture_{},normalMap_{};
+    Vec3 axes_[3];
     void triangle(const Projected& a,const Projected& b,const Projected& c,const Settings& s,bool shadow);
 };
 

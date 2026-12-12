@@ -2,6 +2,22 @@
 
 A small software triangle renderer for ESP32 displays, with a desktop simulator and a showcase for M5Stack devices. It renders depth-tested solid meshes with flat, Gouraud or per-pixel Phong shading, a key light, a coloured fill light and a projected floor shadow.
 
+<p align="center"><img src="docs/images/metal.gif" width="480" alt="Rotating polished gold torus with helical highlights"></p>
+
+Metal renders the same 1,024 triangles with three finishes. From left to right, the comparison shows Phong lighting, studio reflections, and reflections with a helical normal map.
+
+![Material comparison](docs/images/materials.png)
+
+## Reflective materials
+
+Set `Settings::reflection` from zero to one to blend direct lighting with a procedural studio environment. The reflected view direction samples a sky gradient, horizon and strip lights. The environment is fixed in camera space. Other meshes do not appear in the reflection.
+
+For Phong shading, assign `Instance::normalMap` an RGB565 texture and supply one UV per vertex. Encode object-space X, Y and Z in the red, green and blue channels, mapping −1 to 0 and +1 to the channel maximum. The renderer filters four samples, rotates the normal with the object and normalises it before lighting. The map replaces the interpolated normal. Flat and Gouraud ignore the normal map. [Metal.h](examples/Showcase/Metal.h) generates a 96 × 48 map at startup using 9,216 bytes plus 4,488 bytes of UVs.
+
+Run `./build/render3d_sim tools/simulator/frames --metal` for the host comparison. Each finish uses the same camera path for 240 frames before exporting images. The 120-frame GIF plays at 20 FPS.
+
+## Orbit
+
 <p align="center"><img src="docs/images/orbit.gif" width="480" alt="A striped gas giant with rings and two orbiting moons"></p>
 
 The Orbit scene in version 0.3.0 draws four objects with a shared depth buffer and two procedural RGB565 textures. The planet and rings rotate in 3D while the moons pass in front and behind. See [Orbit.h](examples/Showcase/Orbit.h).
@@ -25,9 +41,13 @@ The Orbit scene in version 0.3.0 draws four objects with a shared depth buffer a
 
 Install the M5Stack ESP32 board package and the M5Unified and M5GFX libraries. Open [Showcase.ino](examples/Showcase/Showcase.ino). The sketch was compiled with m5stack:esp32 2.0.8, M5Unified 0.3.1 and M5GFX 0.3.1 for M5StickC Plus and Core2. Physical hardware, frame rate and DMA behaviour remain to be tested.
 
-Button A changes between Orbit, knot, teapot, torus and sphere. Button B cycles flat, Gouraud and Phong shading. Hold B to toggle textures in Orbit or floor shadows in the other scenes. Hold A to start or stop a benchmark sweep. The benchmark runs the four studio models with shadows off and on, then Orbit with textures off and on. Each combination runs in all three shading modes. A full sweep takes about 90 seconds and prints 30 reports. The animation uses elapsed time, so it rotates at the same speed even when rendering slows down.
+Button A cycles through Metal, knot, teapot, torus, sphere and Orbit. Button B steps through the three finishes in Metal and cycles Flat, Gouraud and Phong in other scenes. Hold B to toggle textures in Orbit or floor shadows in the studio scenes.
 
-The renderer works at **160 × 90**. The sketch scales the result to the display width in eight-row DMA strips and centres it vertically. On the StickC Plus, the image occupies 240 × 135. On the Core2, it occupies 320 × 180 with black borders.
+Hold A to start or stop a fixed 160 × 90 benchmark. It runs 30 combinations of shading and shadows or textures followed by three Metal finishes. A complete run prints 33 reports in about 99 seconds. Metal effect 0 is Phong, 1 adds reflections and 2 also enables normal mapping.
+
+The animation uses elapsed time, so it rotates at the same speed even when rendering slows down.
+
+Interactive mode starts at **160 × 90**. Send `r` over serial to toggle adaptive rendering. By default the example targets 30 FPS, stepping down to 128 × 72 and 96 × 54 after 24 frames averaging above 36.7 ms. Two consecutive 24-frame windows below 20 ms restore one step. The policy reduces fragment work while keeping the display transfer size and mesh counts constant. It retains allocated memory. The target frame rate is not guaranteed. The sketch scales the result to the display width in eight-row DMA strips and centres it vertically. On the StickC Plus, the image occupies 240 × 135. On the Core2, it occupies 320 × 180 with black borders.
 
 The serial monitor at 115200 baud reports FPS over three seconds, mean render time, mean display-transfer time, vertex and triangle counts, visible triangles, shaded fragments, renderer memory and free heap. FPS includes rendering, display transfer and loop overhead. Desktop timings do not predict ESP32 performance. Capture a serial report on the target board to select the best mode.
 
@@ -92,7 +112,7 @@ bool drawPair(float angle) {
 
 The renderer applies uniform scale, yaw, pitch and roll in radians, then translation. Use the same zoom for objects sharing a camera. The mesh must fit the local radius limit before scaling. Scale must be positive and at most 4. Transformed Z must stay between −64 and 2.45. X and Y must remain within ±64. An invalid scene returns false and may leave an incomplete frame.
 
-Set an instance's `texture` to `{pixels, width, height}` and `uv` to one UV per vertex. Supply RGB565 words in row-major order with the origin at the top left. The sampler uses perspective-correct interpolation, repeats in both axes and selects the nearest texel. Duplicate vertices at UV seams. The OBJ converter still imports geometry only. The texture modulates the final lit colour, including highlights.
+Set an instance's `texture` to `{pixels, width, height}` and `uv` to one UV per vertex. Supply RGB565 words in row-major order with the origin at the top left. The colour sampler uses perspective-correct interpolation, repeats in both axes and selects the nearest texel. Duplicate vertices at UV seams. The OBJ converter still imports geometry only. The texture modulates the final lit colour, including highlights.
 
 The scene pass draws all floor shadows before the opaque meshes. Screen-space shadow coordinates and texture coordinates reuse the same storage. A fresh 160 × 90 renderer uses 71,200 bytes for Orbit's buffers and scratch space, excluding the geometry, texture arrays, and DMA buffers. A renderer that has drawn a larger mesh retains its capacity.
 

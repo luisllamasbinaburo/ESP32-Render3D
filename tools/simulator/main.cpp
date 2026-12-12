@@ -7,6 +7,7 @@
 #include <fstream>
 #include "../../examples/Showcase/Studio.h"
 #include "../../examples/Showcase/Orbit.h"
+#include "../../examples/Showcase/Metal.h"
 using namespace render3d;
 static void save(const char* path,const Renderer& r) {
     std::ofstream out(path,std::ios::binary);
@@ -20,6 +21,26 @@ static void save(const char* path,const Renderer& r) {
 int main(int argc,char** argv) {
     const char* dir=argc>1?argv[1]:"frames"; std::filesystem::create_directories(dir);
     Renderer renderer; if(!renderer.begin(160,90)) return 1;
+    if(argc>2 && std::string(argv[2])=="--metal") {
+        studio::Metal metal;
+        metal.begin();
+        OwnedMesh torus;
+        torus.torus(32,16);
+        for(int effect=0;effect<3;effect++) {
+            auto t=std::chrono::steady_clock::now();
+            for(int i=0;i<240;i++)
+                if(!metal.draw(renderer,torus.view(),i*.05235988f,effect)) return 2;
+            double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t).count()/240;
+            std::printf("Metal effect=%d %.3f ms %zu bytes\n",effect,ms,renderer.memoryBytes());
+            for(int i=0;i<(effect==2?120:1);i++) {
+                if(!metal.draw(renderer,torus.view(),i*.05235988f,effect)) return 2;
+                char path[512];
+                std::snprintf(path,sizeof(path),"%s/metal%d-%03d.ppm",dir,effect,i);
+                save(path,renderer);
+            }
+        }
+        return 0;
+    }
     if(argc>2 && std::string(argv[2])=="--orbit") {
         studio::Orbit orbit;
         orbit.begin();

@@ -26,3 +26,10 @@ if ($LASTEXITCODE) { throw 'Orbit simulation failed' }
 $orbit = 0..119 | ForEach-Object { Join-Path $frames ('orbit-{0:D3}.ppm' -f $_) }
 magick -delay 5 -loop 0 @orbit -sample 300% -colors 192 -layers Optimize (Join-Path $images 'orbit.gif')
 if ($LASTEXITCODE) { throw 'Orbit GIF encoding failed' }
+& $exe $frames --metal
+if ($LASTEXITCODE) { throw 'Metal simulation failed' }
+$metal = 0..119 | ForEach-Object { Join-Path $frames ('metal2-{0:D3}.ppm' -f $_) }
+magick -delay 5 -loop 0 @metal -sample 300% -colors 192 -layers Optimize (Join-Path $images 'metal.gif')
+if ($LASTEXITCODE) { throw 'Metal GIF encoding failed' }
+magick (Join-Path $frames 'metal0-000.ppm') (Join-Path $frames 'metal1-000.ppm') (Join-Path $frames 'metal2-000.ppm') +append -sample 300% (Join-Path $images 'materials.png')
+if ($LASTEXITCODE) { throw 'Material comparison failed' }

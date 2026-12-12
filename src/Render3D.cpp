@@ -19,6 +19,27 @@ uint16_t rgb(float r,float g,float b) {
 }
 Vec3 mul(Vec3 a,float k) { return {a.x*k,a.y*k,a.z*k}; }
 Vec3 sub(Vec3 a,Vec3 b) { return {a.x-b.x,a.y-b.y,a.z-b.z}; }
+uint16_t sampleMap(Texture t,float u,float v) {
+    unsigned x=unsigned(u*t.width)%t.width;
+    unsigned y=unsigned(v*t.height)%t.height;
+    return t.pixels[y*t.width+x];
+}
+// Interpolate before normalising to keep glints stable as UVs move.
+Vec3 smoothNormal(Texture t,float u,float v) {
+    float x=u*t.width-.5f,y=v*t.height-.5f;
+    int i=int(floorf(x)),j=int(floorf(y));
+    float a=x-i,b=y-j;
+    if(i<0) i=t.width-1;
+    if(j<0) j=t.height-1;
+    int k=i+1==t.width?0:i+1,l=j+1==t.height?0:j+1;
+    auto read=[&](int col,int row) {
+        uint16_t c=t.pixels[size_t(row)*t.width+col];
+        return Vec3{float(c>>11),float((c>>5)&63),float(c&31)};
+    };
+    auto mix=[](Vec3 p,Vec3 q,float f) { return sub(p,mul(sub(p,q),f)); };
+    Vec3 n=mix(mix(read(i,j),read(k,j),a),mix(read(i,l),read(k,l),a),b);
+    return {n.x*(2.f/31)-1,n.y*(2.f/63)-1,n.z*(2.f/31)-1};
+}
 uint16_t pack(Vec3 c) { return rgb(c.x,c.y,c.z); }
 }
 
@@ -30,9 +51,23 @@ Vec3 Renderer::shade(Vec3 n,const Settings& s) const {
     float edge=1.f-std::min(1.f,fabsf(n.z));
     float white=255*(s.specular*h+s.rim*edge*edge*edge);
     float fill=std::max(0.f,dot(n,fill_));
-    return {s.red*intensity+white+s.fillRGB.x*fill,
+    Vec3 lit={s.red*intensity+white+s.fillRGB.x*fill,
             s.green*intensity+white+s.fillRGB.y*fill,
             s.blue*intensity+white+s.fillRGB.z*fill};
+    if(s.reflection<=0) return lit;
+    // Reflect the view ray against the normal. Analytic sky, floor and two strip lights.
+    Vec3 ray=mul(n,2*n.z);
+    ray.z-=1;
+    float sky=clamp(5*ray.y+.5f,0,1);
+    float horizon=clamp(1-10*fabsf(ray.y-.12f),0,1);
+    float panel=clamp(2-14*fabsf(fabsf(ray.x)-.68f),0,1)*clamp(4*ray.y+1,0,1);
+    float band=clamp(1-7*fabsf(ray.y+.43f),0,1);
+    float env=22+sky*(55+85*ray.y)+horizon*105+panel*185+band*85;
+    float k=clamp(s.reflection,0,1);
+    return {lit.x*(1-k)+k*env*(.2f+s.red/300.f),
+            lit.y*(1-k)+k*env*(.2f+s.green/300.f),
+            lit.z*(1-k)+k*env*(.2f+s.blue/300.f)+k*sky*18};
+
 }
 
 bool Renderer::begin(int w,int h) {
@@ -74,6 +109,8 @@ bool Renderer::render(const Instance& object,bool receiverOnly,bool opaqueOnly) 
     float yaw=object.yaw,pitch=object.pitch;
     texture_=object.texture;
     if(texture_.pixels && (!object.uv || !texture_.width || !texture_.height)) return false;
+    normalMap_=s.shading==Shading::Phong?object.normalMap:Texture{};
+    if(normalMap_.pixels && (!object.uv || !normalMap_.width || !normalMap_.height)) return false;
     if(!(object.scale>0 && object.scale<=4)) return false;
     if (!width_ || !mesh.vertices || !mesh.triangles || !mesh.vertexCount ||
         mesh.vertexCount>65536 || !(s.zoom>0 && s.zoom<=2)) return false;
@@ -95,6 +132,9 @@ bool Renderer::render(const Instance& object,bool receiverOnly,bool opaqueOnly) 
         if(object.roll==0) return a;
         return Vec3{cr*a.x-sr*a.y,sr*a.x+cr*a.y,a.z};
     };
+    if(normalMap_.pixels) {
+        axes_[0]=orient({1,0,0}); axes_[1]=orient({0,1,0}); axes_[2]=orient({0,0,1});
+    }
     float focal=std::min(width_,height_)*1.48f*s.zoom;
     float ox=width_*.5f,oy=height_*.47f;
     float floorY=-1.05f/s.zoom;
@@ -118,7 +158,7 @@ bool Renderer::render(const Instance& object,bool receiverOnly,bool opaqueOnly) 
                 q.attr=s.shading==Shading::Gouraud?shade(normal(n),s):mul(n,q.invz);
             }
             // Shadow coordinates and UVs have disjoint lifetimes in drawScene.
-            if(texture_.pixels) {
+            if(texture_.pixels || normalMap_.pixels) {
                 if(!std::isfinite(object.uv[i].u) || !std::isfinite(object.uv[i].v)) return false;
                 q.sx=object.uv[i].u*q.invz;
                 q.sy=object.uv[i].v*q.invz;
@@ -218,13 +258,19 @@ void Renderer::triangle(const Projected& a,const Projected& b,const Projected& c
             if(z<=depth_[index]) continue;
             depth_[index]=z; stats_.pixels++;
             uint16_t tint=0xffff;
-            if(texture_.pixels) {
+            if(texture_.pixels || normalMap_.pixels) {
                 float k=1.f/iz;
                 float tu=(u*a.sx+v*b.sx+w*c.sx)*k;
                 float tv=(u*a.sy+v*b.sy+w*c.sy)*k;
-                unsigned tx=unsigned((tu-floorf(tu))*texture_.width)%texture_.width;
-                unsigned ty=unsigned((tv-floorf(tv))*texture_.height)%texture_.height;
-                tint=texture_.pixels[ty*texture_.width+tx];
+                tu-=floorf(tu); tv-=floorf(tv);
+                if(texture_.pixels) tint=sampleMap(texture_,tu,tv);
+                if(normalMap_.pixels) {
+                    Vec3 local=smoothNormal(normalMap_,tu,tv);
+                    Vec3 n=sub(sub(mul(axes_[0],local.x),mul(axes_[1],-local.y)),mul(axes_[2],-local.z));
+                    Vec3 lit=shade(normal(n),s);
+                    color_[index]=rgb(lit.x*(tint>>11)/31,lit.y*((tint>>5)&63)/63,lit.z*(tint&31)/31);
+                    continue;
+                }
             }
             auto modulate=[tint](uint16_t color) -> uint16_t {
                 if(tint==0xffff) return color;

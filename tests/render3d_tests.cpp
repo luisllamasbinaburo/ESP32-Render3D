@@ -1,4 +1,5 @@
 #include "Render3D.h"
+#include "AdaptiveResolution.h"
 #include <cstdio>
 #include <algorithm>
 #include <vector>
@@ -62,6 +63,35 @@ int main() {
     pair[1].uv=nullptr;
     CHECK(!r.drawScene(pair,2));
     CHECK(!r.drawScene(nullptr,0));
+    Instance metal;
+    metal.mesh={overlap,3,farFirst,1};
+    metal.material.shading=Shading::Phong;
+    metal.material.light={0,0,1};
+    metal.material.shadow=false;
+    const uint16_t normalPixels[]={0x841f,0x841f,0x841f,0x841f};
+    metal.normalMap={normalPixels,2,2};
+    CHECK(!r.drawScene(&metal,1));
+    metal.uv=uv;
+    CHECK(r.drawScene(&metal,1));
+    const auto bright=r.pixels()[42*160+80];
+    metal.material.reflection=1;
+    CHECK(r.drawScene(&metal,1));
+    CHECK(bright!=r.pixels()[42*160+80]);
+    metal.material.reflection=0;
+    metal.yaw=1.f;
+    CHECK(r.drawScene(&metal,1));
+    CHECK(bright>r.pixels()[42*160+80]);
+
+    AdaptiveResolution quality;
+    for(int i=0;i<23;i++) CHECK(!quality.observe(45000));
+    CHECK(quality.observe(45000) && quality.width()==128);
+    for(int i=0;i<48;i++) quality.observe(45000);
+    CHECK(quality.width()==96 && quality.height()==54);
+    for(int i=0;i<47;i++) CHECK(!quality.observe(15000));
+    CHECK(quality.observe(15000) && quality.width()==128);
+    for(int i=0;i<96;i++) CHECK(!quality.observe(32000));
+    quality.reset();
+    CHECK(quality.width()==160 && quality.height()==90);
     Vertex v[3]={{{0,0,0},{0,0,1}},{{.5f,0,0},{0,0,1}},{{0,.5f,0},{0,0,1}}};
     Triangle bad[]={{0,1,3}}; Mesh invalid={v,3,bad,1}; CHECK(!r.draw(invalid,0,0,s));
     CHECK(r.memoryBytes()>=160u*90u*4u);
