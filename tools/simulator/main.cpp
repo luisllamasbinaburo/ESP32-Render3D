@@ -1,6 +1,8 @@
 // Copyright 2026 Luis Llamas. SPDX-License-Identifier: Apache-2.0
 #include "Render3D.h"
 #include <chrono>
+#include <cmath>
+#include "../../examples/CoreS3Pipeline/Models.h"
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -21,6 +23,38 @@ static void save(const char* path,const Renderer& r) {
 int main(int argc,char** argv) {
     const char* dir=argc>1?argv[1]:"frames"; std::filesystem::create_directories(dir);
     Renderer renderer; if(!renderer.begin(160,90)) return 1;
+    if(argc>2 && std::string(argv[2])=="--pipeline") {
+        if(!initModels() || !renderer.begin(320,240) || !renderer.setTiles(32,true)) return 2;
+        LodLevel levels[]={{models[0],118,nullptr},{models[1],83,nullptr},{models[2],0,nullptr}};
+        Instance item;
+        item.levels=levels;
+        item.levelCount=3;
+        item.material.shading=Shading::Phong;
+        item.material.shadow=false;
+        item.material.zoom=1.12f;
+        item.material.softShadow=true;
+        item.material.shadowMapSize=96;
+        item.material.fillRGB={44,74,128};
+        renderer.setEdges(.72f,2,.005f);
+        Camera camera;
+        uint32_t previous=0;
+        for(int i=0;i<120;i++) {
+            float a=i*.05235988f;
+            camera.eye={sinf(a),.3f,4.8f-1.6f*cosf(a)};
+            item.yaw=a;
+            item.pitch=.58f+.23f*sinf(2*a);
+            if(!renderer.setCamera(camera) || !renderer.drawScene(&item,1)) return 2;
+            auto st=renderer.stats();
+            if(previous!=st.inputTriangles) {
+                std::printf("frame=%d triangles=%u worker=%u/%u\n",i,st.inputTriangles,st.workerTiles,st.tiles);
+                previous=st.inputTriangles;
+            }
+            char path[512];
+            std::snprintf(path,sizeof(path),"%s/pipeline-%03d.ppm",dir,i);
+            save(path,renderer);
+        }
+        return 0;
+    }
     if(argc>2 && std::string(argv[2])=="--metal") {
         studio::Metal metal;
         metal.begin();

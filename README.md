@@ -8,6 +8,28 @@ Metal renders the same 1,024 triangles with three finishes. From left to right, 
 
 ![Material comparison](docs/images/materials.png)
 
+## CoreS3 pipeline
+
+[CoreS3Pipeline](examples/CoreS3Pipeline/CoreS3Pipeline.ino) uses a procedural knot, a 320 × 240 DMA buffer in internal RAM and PSRAM for large allocations. The display task sends one frame while the engine renders the next. Tested build settings are M5Stack 2.0.8, CoreS3, 16 MB flash, QSPI PSRAM, hardware USB CDC on boot, M5Unified 0.3.1 and M5GFX 0.3.1. The DMA buffer alone needs 153,600 contiguous bytes.
+
+Tap the **top 50 pixels** to enter IMU orbit. The object stops spinning and the current device pose becomes the reference. Turn or tilt the display to orbit the model. Tap the upper right to recenter or the upper left to resume automatic rotation. A long press toggles the HUD. Below the top strip, the left third cycles three meshes and automatic LOD, the middle switches resolution and the right cycles Flat, Gouraud, Phong, Floor, Self PCF and Edges.
+
+[ImuOrbit](src/ImuOrbit.h) integrates local gyro rates with a unit quaternion, uses gravity to correct tilt and learns small stationary offsets. It estimates orientation only. Yaw around gravity can drift. Feed acceleration in g, angular velocity in degrees per second and elapsed seconds. The call `camera.eye=orbit.eye(3.5f,2.4f,1.65f)` sets orbit radius and horizontal and vertical gains.
+
+![Dynamic detail with edges, shadow mapping and a moving camera](docs/images/pipeline.png)
+
+Generate 120 frames with `./build/render3d_sim build/frames --pipeline`. The simulator uses a scripted camera path. The example changes between 3,840, 1,600 and 768 triangles.
+
+### Renderer options
+
+- `setCamera(camera)` uses world-space eye, target and up vectors. Near and far defaults are 0.5 and 80. Set verticalFov in degrees from 1 to 175 for a centred perspective camera. Zero preserves legacy framing. Boundary triangles are clipped against six planes before perspective division.
+- Triangle coverage uses 32-bit integer edge functions with four subpixel bits and a top-left fill rule. Perspective interpolation, transforms and lighting use floats. Depth is stored in 16 bits.
+- `setTiles(32,true)` bins triangles into tiles and splits vertex transforms and checkerboard tiles between two cores. Supported widths are 8, 16, 32 and 64. Use `setTiles(0)` for the default direct path. Check the return value when requesting a second core. On ESP32 call setup and draw from the same pinned task. The worker uses a 4 KB stack. The desktop CMake target uses threads. The bins store one 32-bit reference per triangle and tile overlap, so large triangles and small tiles can consume substantial RAM.
+- `setEdges(.72f,1,.005f)` darkens visible silhouettes and creases using the second difference of inverse depth. Parameters control strength (0 disables), radius in pixels (1–4) and relative depth threshold. Flat coplanar faces share a continuous surface. Subpixel features can disappear.
+- Set `material.shadowMapSize=96` to enable a directional depth map for each instance. Sizes 16–256 consume two bytes per texel. The map is reused across objects. Self-shadows attenuate the shaded colour. Other instances do not cast into this map. Use softShadow for four comparison taps, and shadowBias to balance acne against detached shadows. Set the instance radius to enclose the mesh.
+- Assign `Instance::levels` and `levelCount` to select meshes by projected bounding radius. Supply levels in decreasing minPixels order, with a final fallback. Each level carries its own UV pointer. Keep all data alive through the draw. Transitions are discrete.
+- `stats()` reports selected input triangles, clipping, occupied tile visits, worker tile visits and shadow depth writes. `memoryBytes()` excludes scheduler resources, application buffers and allocator overhead.
+
 ## Reflective materials
 
 Set `Settings::reflection` from zero to one to blend direct lighting with a procedural studio environment. The reflected view direction samples a sky gradient, horizon and strip lights. The environment is fixed in camera space. Other meshes do not appear in the reflection.
@@ -35,7 +57,7 @@ The Orbit scene in version 0.3.0 draws four objects with a shared depth buffer a
 - Hard or softened projected shadows. The soft filter reuses the depth buffer before the opaque pass.
 - Procedural trefoil knot, sphere and torus, plus an OBJ converter and the Utah teapot.
 - M5Unified showcase with button controls, DMA strip output and serial timing.
-- The core is plain C++11 and has no Arduino or display dependency.
+- The renderer uses C++11 with a FreeRTOS backend on ESP32 and no display dependency.
 
 ## Try it on an M5Stack
 
@@ -84,9 +106,9 @@ const uint16_t* drawScene(float yawRadians, float pitchRadians) {
 }
 ```
 
-`Mesh` also accepts arrays of `Vertex` and `Triangle` directly. Vertex positions and normals are floats, indices are 16-bit. Front faces use counter-clockwise winding when viewed from outside. Normals should point outwards. Keep the model within a radius of 1.15 around the origin. The fixed camera sits at z=3.5 and uses a fixed field of view. There is no general near-plane clipping, and malformed or out-of-range face indices make `draw` return false.
+`Mesh` also accepts arrays of `Vertex` and `Triangle` directly. Vertex positions and normals are floats, indices are 16-bit. Front faces use counter-clockwise winding when viewed from outside. Normals should point outwards. The default camera sits at z=3.5. Invalid indices cause draw to return false.
 
-Settings expose material RGB, ambient/diffuse/specular strength, directional light, shading mode, shadow and culling. Light and camera direction are in camera coordinates. Specular lighting uses a fixed camera direction and a shininess exponent of 2 raised to `gloss` (default 4, maximum 7). The receiver plane sits at y=-1.05 / zoom. The key light casts a shadow when its normalised Y component exceeds 0.15. Enable `softShadow` for a 3 × 3 weighted filter. It does not provide self-shadowing, shadows on arbitrary surfaces, or a shadow map. Materials are opaque.
+Settings expose material RGB, ambient/diffuse/specular strength, directional light, shading mode, shadow and culling. Light directions are in world coordinates. Specular lighting uses a fixed camera direction and a shininess exponent of 2 raised to `gloss` (default 4, maximum 7). The receiver plane sits at y=-1.05 / zoom. The key light casts a shadow when its normalised Y component exceeds 0.15. Enable `softShadow` for a 3 × 3 weighted filter. The optional shadow map works independently of the floor. Materials are opaque.
 
 At 160 × 90, the color and depth buffers occupy 57,600 bytes. With the 925-vertex sphere and shadows enabled, the renderer reports about 87,200 bytes including projected-vertex storage. The procedural meshes, DMA strips, library objects and system allocations need additional RAM. `memoryBytes()` reports renderer-owned capacity, not total application memory. Rendering allocates or grows working buffers when a larger mesh is selected, and retains that capacity.
 
@@ -110,11 +132,11 @@ bool drawPair(float angle) {
 }
 ```
 
-The renderer applies uniform scale, yaw, pitch and roll in radians, then translation. Use the same zoom for objects sharing a camera. The mesh must fit the local radius limit before scaling. Scale must be positive and at most 4. Transformed Z must stay between −64 and 2.45. X and Y must remain within ±64. An invalid scene returns false and may leave an incomplete frame.
+The renderer applies uniform scale, yaw, pitch and roll in radians, then translation. Use the same zoom for objects sharing a camera. Scale must be positive and at most 4. An invalid scene returns false and may leave an incomplete frame.
 
 Set an instance's `texture` to `{pixels, width, height}` and `uv` to one UV per vertex. Supply RGB565 words in row-major order with the origin at the top left. The colour sampler uses perspective-correct interpolation, repeats in both axes and selects the nearest texel. Duplicate vertices at UV seams. The OBJ converter still imports geometry only. The texture modulates the final lit colour, including highlights.
 
-The scene pass draws all floor shadows before the opaque meshes. Screen-space shadow coordinates and texture coordinates reuse the same storage. A fresh 160 × 90 renderer uses 71,200 bytes for Orbit's buffers and scratch space, excluding the geometry, texture arrays, and DMA buffers. A renderer that has drawn a larger mesh retains its capacity.
+The scene pass draws all floor shadows before the opaque meshes. The passes reuse the projected vertex buffer. A fresh 160 × 90 renderer uses 71,200 bytes for Orbit's buffers and scratch space, excluding the geometry, texture arrays, and DMA buffers. A renderer that has drawn a larger mesh retains its capacity.
 
 Run `./build/render3d_sim tools/simulator/frames --orbit` to measure the six Orbit combinations on the host and export 120 frames. The exported Phong animation plays at 20 FPS. Measure display performance separately on the board.
 
@@ -128,7 +150,7 @@ Historical median milliseconds per frame on the development PC, GCC 12.1 Release
 | Torus | 0.419 | 0.159 |
 | Teapot | 0.193 | 0.094 |
 
-The renderer transforms each vertex once and stores only the attribute needed by the selected shading mode. The showcase reuses one procedural mesh across all four scenes. Use the serial sweep for target performance. At 30 FPS the complete frame budget is 33.3 ms including display transfer.
+The renderer transforms each vertex once per pass except at clipping boundaries and stores only the attribute needed by the selected shading mode. The showcase reuses one procedural mesh across all four scenes. Use the serial sweep for target performance. At 30 FPS the complete frame budget is 33.3 ms including display transfer.
 
 ## Models
 
