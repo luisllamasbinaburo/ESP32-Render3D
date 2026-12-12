@@ -2,21 +2,31 @@
 
 A small software triangle renderer for ESP32 displays, with a desktop simulator and a showcase for M5Stack devices. It renders depth-tested solid meshes with flat, Gouraud or per-pixel Phong shading, a key light, a coloured fill light and a projected floor shadow.
 
-<p align="center"><img src="docs/images/metal.gif" width="480" alt="Rotating polished gold torus with helical highlights"></p>
+<p align="center"><img src="docs/images/demo.gif" width="864" alt="Copper trefoil, turquoise teapot and violet torus rotating under moving lights"></p>
 
-Metal renders the same 1,024 triangles with three finishes. From left to right, the comparison shows Phong lighting, studio reflections, and reflections with a helical normal map.
+The GIFs on this page show desktop simulator output at 25 FPS. For hardware timings, see the CoreS3 example below.
 
-![Material comparison](docs/images/materials.png)
+## CoreS3 spacecraft
 
-## CoreS3 pipeline
+<p align="center"><img src="docs/images/spacecraft.gif" width="512" alt="The 6,580-triangle spacecraft rotating with Phong lighting and visible creases"></p>
 
-[CoreS3Pipeline](examples/CoreS3Pipeline/CoreS3Pipeline.ino) uses a procedural knot, a 320 × 240 DMA buffer in internal RAM and PSRAM for large allocations. The display task sends one frame while the engine renders the next. Tested build settings are M5Stack 2.0.8, CoreS3, 16 MB flash, QSPI PSRAM, hardware USB CDC on boot, M5Unified 0.3.1 and M5GFX 0.3.1. The DMA buffer alone needs 153,600 contiguous bytes.
+[Original binary STL](tools/models/3d-model.stl) · [Arduino sketch](examples/CoreS3Pipeline/CoreS3Pipeline.ino) · [Mesh selection](examples/CoreS3Pipeline/Models.h)
+
+The spacecraft starts with 2,940 vertices and 6,580 triangles. The sketch reads compiled mesh arrays from flash. It needs no filesystem or runtime STL parser. Two simplified meshes reduce the count to 3,026 and 1,816 triangles for visual comparison. They can lose fine details or introduce holes. Use the original STL for the source geometry.
+
+On a CoreS3 the full model ran at **20–21 FPS** with automatic rotation, the Edges effect and the HUD enabled. The renderer drew at 160 × 120 and doubled the pixels for the 320 × 240 display. The simulator GIF uses a closer view.
+
+[CoreS3Pipeline](examples/CoreS3Pipeline/CoreS3Pipeline.ino) uses a 320 × 240 DMA buffer in internal RAM and PSRAM for large allocations. The display task sends one frame while the engine renders the next. Tested build settings are M5Stack 2.0.8, CoreS3, 16 MB flash, QSPI PSRAM, hardware USB CDC on boot, M5Unified 0.3.1 and M5GFX 0.3.1. The DMA buffer alone needs 153,600 contiguous bytes.
 
 Tap the **top 50 pixels** to enter IMU orbit. The object stops spinning and the current device pose becomes the reference. Turn or tilt the display to orbit the model. Tap the upper right to recenter or the upper left to resume automatic rotation. A long press toggles the HUD. Below the top strip, the left third cycles three meshes and automatic LOD, the middle switches resolution and the right cycles Flat, Gouraud, Phong, Floor, Self PCF and Edges.
 
 [ImuOrbit](src/ImuOrbit.h) integrates local gyro rates with a unit quaternion, uses gravity to correct tilt and learns small stationary offsets. It estimates orientation only. Yaw around gravity can drift. Feed acceleration in g, angular velocity in degrees per second and elapsed seconds. The call `camera.eye=orbit.eye(3.5f,2.4f,1.65f)` sets orbit radius and horizontal and vertical gains.
 
-![Dynamic detail with edges, shadow mapping and a moving camera](docs/images/pipeline.png)
+### Dynamic detail
+
+<p align="center"><img src="docs/images/pipeline.gif" width="320" alt="The camera pulls back from a blue trefoil and returns as the mesh changes detail"></p>
+
+Set `CORE_S3_USE_STL` to `0` in [Models.h](examples/CoreS3Pipeline/Models.h) to try the procedural knot. The [still comparison](docs/images/pipeline.png) shows all three detail levels.
 
 Generate 120 frames with `./build/render3d_sim build/frames --pipeline`. The simulator uses a scripted camera path. The example changes between 3,840, 1,600 and 768 triangles.
 
@@ -32,19 +42,25 @@ Generate 120 frames with `./build/render3d_sim build/frames --pipeline`. The sim
 
 ## Reflective materials
 
+<p align="center"><img src="docs/images/metal.gif" width="448" alt="Rotating polished gold torus with helical highlights"></p>
+
+Metal renders the same 1,024 triangles with three finishes. From left to right, the comparison shows Phong lighting, studio reflections, and reflections with a helical normal map.
+
+![Material comparison](docs/images/materials.png)
+
 Set `Settings::reflection` from zero to one to blend direct lighting with a procedural studio environment. The reflected view direction samples a sky gradient, horizon and strip lights. The environment is fixed in camera space. Other meshes do not appear in the reflection.
 
 For Phong shading, assign `Instance::normalMap` an RGB565 texture and supply one UV per vertex. Encode object-space X, Y and Z in the red, green and blue channels, mapping −1 to 0 and +1 to the channel maximum. The renderer filters four samples, rotates the normal with the object and normalises it before lighting. The map replaces the interpolated normal. Flat and Gouraud ignore the normal map. [Metal.h](examples/Showcase/Metal.h) generates a 96 × 48 map at startup using 9,216 bytes plus 4,488 bytes of UVs.
 
-Run `./build/render3d_sim tools/simulator/frames --metal` for the host comparison. Each finish uses the same camera path for 240 frames before exporting images. The 120-frame GIF plays at 20 FPS.
+Run `./build/render3d_sim tools/simulator/frames --metal` for the host comparison. Each finish uses the same camera path for 240 frames before exporting images. The gallery uses the same material settings at higher resolution.
 
 ## Orbit
 
-<p align="center"><img src="docs/images/orbit.gif" width="480" alt="A striped gas giant with rings and two orbiting moons"></p>
+<p align="center"><img src="docs/images/orbit.gif" width="448" alt="A striped gas giant with rings and two orbiting moons"></p>
 
 The Orbit scene in version 0.3.0 draws four objects with a shared depth buffer and two procedural RGB565 textures. The planet and rings rotate in 3D while the moons pass in front and behind. See [Orbit.h](examples/Showcase/Orbit.h).
 
-<p align="center"><img src="docs/images/demo.gif" width="480" alt="A copper trefoil knot, teal teapot, violet torus and blue sphere rotating above projected shadows"></p>
+## Studio models
 
 ![Models](docs/images/models.png)
 
@@ -186,7 +202,7 @@ ctest --test-dir build -C Release --output-on-failure
 ./build/render3d_sim tools/simulator/frames
 ```
 
-For MinGW, configure with `-G "MinGW Makefiles"`. On Windows, `./tools/simulator/make_images.ps1` builds the simulator and creates the GIF and montage, with ImageMagick 7 on PATH. The tests check generated meshes, triangle index validation, depth order, rendering modes, shadows and buffer sizes.
+For MinGW, configure with `-G "MinGW Makefiles"`. On Windows, `./tools/simulator/make_images.ps1` builds the simulator and regenerates all five GIFs and three comparison images. Install FFmpeg and ImageMagick 7 on PATH. The script runs `--gallery` for the high-resolution showcase and `--pipeline` for the moving camera. Each loop has 120 frames. The tests check generated meshes, triangle index validation, depth order, rendering modes, shadows and buffer sizes.
 
 ## License
 

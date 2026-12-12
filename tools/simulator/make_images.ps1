@@ -1,5 +1,5 @@
 # Copyright 2026 Luis Llamas. SPDX-License-Identifier: Apache-2.0
-# Requires CMake, a C++17 compiler and ImageMagick 7 on PATH.
+# Requires CMake, a C++17 compiler, FFmpeg and ImageMagick 7 on PATH.
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $build = Join-Path $root 'build'
@@ -12,24 +12,32 @@ cmake --build $build --config Release
 if ($LASTEXITCODE) { throw 'CMake build failed' }
 $exe = Join-Path $build 'Release/render3d_sim.exe'
 if (!(Test-Path $exe)) { $exe = Join-Path $build 'render3d_sim.exe' }
-& $exe $frames --studio
-if ($LASTEXITCODE) { throw 'Simulation failed' }
-$inputFrames = foreach ($name in @('knot','teapot','torus','sphere')) {
-    for ($i=0; $i -lt 60; $i++) { Join-Path $frames ('{0}-{1:D3}.ppm' -f $name,$i) }
+foreach ($mode in @('--gallery','--pipeline')) {
+    & $exe $frames $mode
+    if ($LASTEXITCODE) { throw "Simulation failed for $mode" }
 }
-magick -delay 5 -loop 0 @inputFrames -filter point -resize 300% -colors 192 -layers Optimize (Join-Path $images 'demo.gif')
-if ($LASTEXITCODE) { throw 'GIF encoding failed' }
-magick (Join-Path $frames 'knot-002.ppm') (Join-Path $frames 'teapot-000.ppm') (Join-Path $frames 'torus-005.ppm') (Join-Path $frames 'sphere-005.ppm') +append -sample 200% (Join-Path $images 'models.png')
-if ($LASTEXITCODE) { throw 'PNG encoding failed' }
-& $exe $frames --orbit
-if ($LASTEXITCODE) { throw 'Orbit simulation failed' }
-$orbit = 0..119 | ForEach-Object { Join-Path $frames ('orbit-{0:D3}.ppm' -f $_) }
-magick -delay 5 -loop 0 @orbit -sample 300% -colors 192 -layers Optimize (Join-Path $images 'orbit.gif')
-if ($LASTEXITCODE) { throw 'Orbit GIF encoding failed' }
-& $exe $frames --metal
-if ($LASTEXITCODE) { throw 'Metal simulation failed' }
-$metal = 0..119 | ForEach-Object { Join-Path $frames ('metal2-{0:D3}.ppm' -f $_) }
-magick -delay 5 -loop 0 @metal -sample 300% -colors 192 -layers Optimize (Join-Path $images 'metal.gif')
-if ($LASTEXITCODE) { throw 'Metal GIF encoding failed' }
-magick (Join-Path $frames 'metal0-000.ppm') (Join-Path $frames 'metal1-000.ppm') (Join-Path $frames 'metal2-000.ppm') +append -sample 300% (Join-Path $images 'materials.png')
-if ($LASTEXITCODE) { throw 'Material comparison failed' }
+
+# Build one palette per loop to keep highlights stable from frame to frame.
+function Export-RenderLoop([string]$name, [string[]]$scenes, [int]$width) {
+    $sources = foreach ($scene in $scenes) {
+        '-framerate'; '25'; '-i'; (Join-Path $frames "$scene-%03d.ppm")
+    }
+    $stack = if ($scenes.Count -gt 1) { "hstack=inputs=$($scenes.Count)," } else { '' }
+    $filter = "${stack}scale=${width}:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse=dither=none"
+    ffmpeg -v error -y @sources -filter_complex $filter -frames:v 120 -loop 0 (Join-Path $images "$name.gif")
+    if ($LASTEXITCODE) { throw "GIF encoding failed for $name" }
+}
+Export-RenderLoop demo @('knot','teapot','torus') 864
+Export-RenderLoop spacecraft @('spacecraft') 512
+Export-RenderLoop pipeline @('pipeline') 320
+Export-RenderLoop metal @('metal2') 448
+Export-RenderLoop orbit @('orbit') 448
+
+function Export-RenderStrip([string]$name, [string[]]$files) {
+    $paths = foreach ($file in $files) { Join-Path $frames "$file.ppm" }
+    magick @paths +append -resize 960x (Join-Path $images "$name.png")
+    if ($LASTEXITCODE) { throw "PNG encoding failed for $name" }
+}
+Export-RenderStrip materials @('metal0-000','metal1-000','metal2-000')
+Export-RenderStrip models @('knot-002','teapot-000','torus-005','sphere-000')
+Export-RenderStrip pipeline @('pipeline-000','pipeline-030','pipeline-060')

@@ -1,13 +1,14 @@
 #pragma once
-#include <Render3D.h>
+// Set to 0 for the procedural knot instead of the bundled spacecraft.
+#define CORE_S3_USE_STL 1
 
-render3d::OwnedMesh storage[3];
-render3d::Mesh models[3];
-bool initModels() {
-    const unsigned rings[]={120,80,48}, sides[]={16,10,8};
-    for(int i=0;i<3;i++) {
-        if(!storage[i].knot(rings[i],sides[i])) return false;
-        models[i]=storage[i].view();
-    }
-    return true;
-}
+#if CORE_S3_USE_STL
+#include "Model.h"
+#include "Small.h"
+#include "Lite.h"
+
+const render3d::Mesh models[]={SampleMesh,SmallMesh,LiteMesh};
+bool initModels() { return true; }
+#else
+#include "Knot.h"
+#endif

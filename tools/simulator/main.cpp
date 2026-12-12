@@ -2,7 +2,8 @@
 #include "Render3D.h"
 #include <chrono>
 #include <cmath>
-#include "../../examples/CoreS3Pipeline/Models.h"
+#include "../../examples/CoreS3Pipeline/Knot.h"
+#include "../../examples/CoreS3Pipeline/Model.h"
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -20,9 +21,73 @@ static void save(const char* path,const Renderer& r) {
     }
     if(!out) throw std::runtime_error("Image write failed");
 }
+// Separate high-resolution captures keep the board-sized benchmarks unchanged.
+static bool gallery(const char* dir,Renderer& r) {
+    auto capture=[&](const char* name,int i) {
+        char path[512];
+        std::snprintf(path,sizeof(path),"%s/%s-%03d.ppm",dir,name,i);
+        save(path,r);
+    };
+    if(!r.begin(384,320)) return false;
+    OwnedMesh storage;
+    for(int id=0;id<studio::count;id++) {
+        Mesh mesh=studio::select(storage,id);
+        if(id==0) {
+            if(!storage.knot(120,16)) return false;
+            mesh=storage.view();
+        }
+        Settings s;
+        s.shading=Shading::Phong;
+        s.softShadow=true;
+        s.reflection=id==2?.32f:.12f;
+        r.setEdges(id==1?.44f:0.f,1,.006f);
+        for(int i=0;i<(id==3?1:120);i++) {
+            float a=i*.05235988f;
+            float pitch=studio::pose(s,id,a);
+            s.light={-.30f+.28f*sinf(a),1.25f,1.01f+.15f*cosf(a)};
+            s.zoom*=.91f;
+            if(!r.draw(mesh,a,pitch,s)) return false;
+            capture(studio::name(id),i);
+        }
+    }
+    if(!r.begin(512,320)) return false;
+    Settings hull;
+    hull.shading=Shading::Phong;
+    hull.fillRGB={44,74,128};
+    hull.rim=.24f;
+    hull.zoom=1.48f;
+    hull.shadow=false;
+    r.setEdges(.72f,2,.005f);
+    for(int i=0;i<120;i++) {
+        float a=.58f+i*.05235988f;
+        if(!r.draw(SampleMesh,a,.58f+.23f*sinf(2*a),hull)) return false;
+        capture("spacecraft",i);
+    }
+    r.setEdges(0);
+    studio::Metal metal;
+    metal.begin();
+    if(!storage.torus(32,16)) return false;
+    for(int effect=0;effect<3;effect++) {
+        for(int i=0;i<(effect==2?120:1);i++) {
+            if(!metal.draw(r,storage.view(),i*.05235988f,effect)) return false;
+            capture(effect==2?"metal2":effect?"metal1":"metal0",i);
+        }
+    }
+    studio::Orbit orbit;
+    orbit.begin();
+    if(!storage.sphere(16,24)) return false;
+    Settings s;
+    s.shading=Shading::Phong;
+    for(int i=0;i<120;i++) {
+        if(!orbit.draw(r,storage.view(),i*.05235988f,s,true)) return false;
+        capture("orbit",i);
+    }
+    return true;
+}
 int main(int argc,char** argv) {
     const char* dir=argc>1?argv[1]:"frames"; std::filesystem::create_directories(dir);
     Renderer renderer; if(!renderer.begin(160,90)) return 1;
+    if(argc>2 && std::string(argv[2])=="--gallery") return gallery(dir,renderer)?0:2;
     if(argc>2 && std::string(argv[2])=="--pipeline") {
         if(!initModels() || !renderer.begin(320,240) || !renderer.setTiles(32,true)) return 2;
         LodLevel levels[]={{models[0],118,nullptr},{models[1],83,nullptr},{models[2],0,nullptr}};
@@ -33,14 +98,17 @@ int main(int argc,char** argv) {
         item.material.shadow=false;
         item.material.zoom=1.12f;
         item.material.softShadow=true;
-        item.material.shadowMapSize=96;
+        item.material.shadowMapSize=192;
+        item.material.shadowBias=.018f;
+        item.material.rim=.24f;
+        item.material.reflection=.16f;
         item.material.fillRGB={44,74,128};
-        renderer.setEdges(.72f,2,.005f);
+        renderer.setEdges(.55f,1,.005f);
         Camera camera;
         uint32_t previous=0;
         for(int i=0;i<120;i++) {
             float a=i*.05235988f;
-            camera.eye={sinf(a),.3f,4.8f-1.6f*cosf(a)};
+            camera.eye={sinf(a),.3f,4.98f-1.24f*cosf(a)};
             item.yaw=a;
             item.pitch=.58f+.23f*sinf(2*a);
             if(!renderer.setCamera(camera) || !renderer.drawScene(&item,1)) return 2;
