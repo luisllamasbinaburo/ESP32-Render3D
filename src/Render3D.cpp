@@ -17,113 +17,186 @@ float clamp(float x,float low,float high) { return std::max(low,std::min(high,x)
 uint16_t rgb(float r,float g,float b) {
     return uint16_t((int(clamp(r,0,255))>>3)<<11 | (int(clamp(g,0,255))>>2)<<5 | (int(clamp(b,0,255))>>3));
 }
-void lighting(Vec3 n,Vec3 light,float& diff,float& spec) {
-    n=normal(n); diff=std::max(0.f,dot(n,light));
-    // Blinn-Phong. Camera direction is approximated by a constant for speed.
-    Vec3 half=normal(Vec3{light.x,light.y,light.z+1});
-    float h=std::max(0.f,dot(n,half));
-    h*=h; h*=h; h*=h; h*=h; // shininess 16
-    spec=diff>0?h:0;
+Vec3 mul(Vec3 a,float k) { return {a.x*k,a.y*k,a.z*k}; }
+Vec3 sub(Vec3 a,Vec3 b) { return {a.x-b.x,a.y-b.y,a.z-b.z}; }
+uint16_t pack(Vec3 c) { return rgb(c.x,c.y,c.z); }
 }
+
+Vec3 Renderer::shade(Vec3 n,const Settings& s) const {
+    float diff=std::max(0.f,dot(n,key_));
+    float h=diff>0?std::max(0.f,dot(n,half_)):0;
+    for(unsigned i=0;i<s.gloss && i<7;i++) h*=h;
+    float intensity=s.ambient+s.diffuse*diff;
+    float edge=1.f-std::min(1.f,fabsf(n.z));
+    float white=255*(s.specular*h+s.rim*edge*edge*edge);
+    float fill=std::max(0.f,dot(n,fill_));
+    return {s.red*intensity+white+s.fillRGB.x*fill,
+            s.green*intensity+white+s.fillRGB.y*fill,
+            s.blue*intensity+white+s.fillRGB.z*fill};
 }
 
 bool Renderer::begin(int w,int h) {
     if(w<16||h<16||w>512||h>512) return false;
     width_=w; height_=h; color_.assign(size_t(w)*h,0); depth_.assign(size_t(w)*h,0); return true;
 }
-size_t Renderer::memoryBytes() const { return (color_.capacity()+depth_.capacity())*2+transformed_.capacity()*sizeof(Projected)+shadow_.capacity()*sizeof(Vec3); }
+size_t Renderer::memoryBytes() const {
+    return (color_.capacity()+depth_.capacity())*2+transformed_.capacity()*sizeof(Projected);
+}
 
 bool Renderer::draw(const Mesh& mesh,float yaw,float pitch,const Settings& s) {
-    if (!width_||!height_||!mesh.vertices||!mesh.triangles||!mesh.vertexCount) return false;
+    if (!width_ || !mesh.vertices || !mesh.triangles || !mesh.vertexCount ||
+        mesh.vertexCount>65536 || !(s.zoom>0 && s.zoom<=2)) return false;
     for(size_t t=0;t<mesh.triangleCount;t++) {
         const Triangle& f=mesh.triangles[t];
         if(f.a>=mesh.vertexCount||f.b>=mesh.vertexCount||f.c>=mesh.vertexCount) return false;
     }
-    stats_={}; transformed_.resize(mesh.vertexCount);
-    Vec3 light=normal(s.light);
+    stats_={};
+    if(mesh.vertexCount>transformed_.capacity()) transformed_.reserve(mesh.vertexCount);
+    transformed_.resize(mesh.vertexCount);
+    key_=normal(s.light);
+    half_=normal({key_.x,key_.y,key_.z+1});
+    fill_=normal(s.fillLight);
+    bool shadow=s.shadow && key_.y>.15f;
     float sy=sinf(yaw),cy=cosf(yaw),sx=sinf(pitch),cx=cosf(pitch);
-    float focal=std::min(width_,height_)*1.48f;
-    auto project=[&](Vec3 p,Vec3 n) {
-        float inv=1.f/(3.5f-p.z);
-        Projected q={width_*.5f+p.x*focal*inv,height_*.47f-p.y*focal*inv,inv,p,n,0,0};
-        lighting(n,light,q.diffuse,q.specular); return q;
-    };
-    for(int y=0;y<height_;y++) for(int x=0;x<width_;x++) {
+    float focal=std::min(width_,height_)*1.48f*s.zoom;
+    float ox=width_*.5f,oy=height_*.47f;
+    float floorY=-1.05f/s.zoom;
+    float slopeX=shadow?key_.x/key_.y:0, slopeZ=shadow?key_.z/key_.y:0;
+    for(size_t i=0;i<mesh.vertexCount;i++) {
+        const Vertex& v=mesh.vertices[i];
+        Vec3 p=rotate(v.position,sy,cy,sx,cx);
+        if(!(dot(p,p)<1.33f)) return false;
+        Projected& q=transformed_[i];
+        q.invz=1.f/(3.5f-p.z);
+        q.x=ox+p.x*focal*q.invz;
+        q.y=oy-p.y*focal*q.invz;
+        // Only one attribute is live in each shading mode.
+        if(s.shading==Shading::Flat) q.attr=p;
+        else {
+            Vec3 n=rotate(v.normal,sy,cy,sx,cx);
+            q.attr=s.shading==Shading::Gouraud?shade(normal(n),s):mul(n,q.invz);
+        }
+        if(shadow) {
+            float t=std::max(0.f,p.y-floorY);
+            float k=focal/std::max(.6f,3.5f-p.z+t*slopeZ);
+            q.sx=ox+(p.x-t*slopeX)*k;
+            q.sy=oy-floorY*k;
+        }
+    }
+    for(int y=0;y<height_;y++) {
         float v=float(y)/height_;
-        color_[size_t(y)*width_+x]=rgb(9+10*v,14+13*v,25+16*v);
+        uint16_t c=rgb(9+20*v,14+23*v,27+26*v);
+        std::fill_n(color_.data()+y*width_,width_,c);
     }
     std::fill(depth_.begin(),depth_.end(),0);
-    for(size_t i=0;i<mesh.vertexCount;i++) {
-        Vec3 p=rotate(mesh.vertices[i].position,sy,cy,sx,cx);
-        if(p.z>=3.0f) return false;
-        transformed_[i]=project(p,normal(rotate(mesh.vertices[i].normal,sy,cy,sx,cx)));
-    }
-    if(s.shadow && light.y>0.15f) {
-        // Project geometry onto the horizontal receiver plane y=-1.05.
-        // A low-cost hard shadow, without shadow maps or self-shadowing.
-        shadow_.resize(mesh.vertexCount);
-        for(size_t i=0;i<mesh.vertexCount;i++) {
-            Vec3 p=rotate(mesh.vertices[i].position,sy,cy,sx,cx);
-            float t=std::max(0.f,(p.y+1.05f)/light.y);
-            p.x-=light.x*t; p.z-=light.z*t; p.y=-1.05f;
-            p.z=std::min(p.z,2.9f);
-            Projected q=project(p,{0,1,0}); shadow_[i]={q.x,q.y,q.invz};
-        }
+    auto pass=[&](bool receiver) {
         for(size_t i=0;i<mesh.triangleCount;i++) {
             Triangle f=mesh.triangles[i];
-            auto point=[&](uint16_t n) { Vec3 p=shadow_[n]; return Projected{p.x,p.y,p.z,{}, {},0,0}; };
-            triangle(point(f.a),point(f.b),point(f.c),s,light,true);
+            triangle(transformed_[f.a],transformed_[f.b],transformed_[f.c],s,receiver);
+        }
+    };
+    if(shadow) {
+        pass(true);
+        if(s.softShadow) {
+            // Low byte holds coverage, high byte the horizontal blur.
+            // Reuse the depth buffer before drawing the opaque mesh.
+            int first=std::max(0,int(oy)-1);
+            for(int y=first;y<height_;y++) {
+                auto* row=depth_.data()+width_*y;
+                for(int x=1;x<width_-1;x++)
+                    row[x]|=((row[x-1]&255)+2*row[x]+row[x+1])<<8;
+            }
+            for(int y=first;y<height_;y++) {
+                int i=y*width_;
+                for(int x=0;x<width_;x++,i++) {
+                    int a=(depth_[i-width_]>>8)+2*(depth_[i]>>8);
+                    if(y+1<height_) a+=depth_[i+width_]>>8;
+                    if(a) {
+                        auto c=color_[i];
+                        color_[i]=rgb((c>>11)*8-a,((c>>5)&63)*4-1.6f*a,(c&31)*8-2.1f*a);
+                    }
+                }
+            }
+            std::fill(depth_.begin()+first*width_,depth_.end(),0);
         }
     }
-    for(size_t i=0;i<mesh.triangleCount;i++) {
-        Triangle f=mesh.triangles[i]; triangle(transformed_[f.a],transformed_[f.b],transformed_[f.c],s,light,false);
-    }
+    pass(false);
     return true;
 }
 
-void Renderer::triangle(Projected a,Projected b,Projected c,const Settings& s,Vec3 light,bool shadow) {
-    float area=(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
-    if(fabsf(area)<0.001f || (!shadow&&s.cullBackfaces&&area>=0)) { if(!shadow) stats_.culled++; return; }
-    if(area<0) { std::swap(b,c); area=-area; }
-    int x0=std::max(0,int(floorf(std::min(a.x,std::min(b.x,c.x))))), x1=std::min(width_-1,int(ceilf(std::max(a.x,std::max(b.x,c.x)))));
-    int y0=std::max(0,int(floorf(std::min(a.y,std::min(b.y,c.y))))), y1=std::min(height_-1,int(ceilf(std::max(a.y,std::max(b.y,c.y)))));
-    if(x0>x1||y0>y1) return;
+void Renderer::triangle(const Projected& a,const Projected& b,const Projected& c,const Settings& s,bool shadow) {
+    float ax=shadow?a.sx:a.x, ay=shadow?a.sy:a.y;
+    float bx=shadow?b.sx:b.x, by=shadow?b.sy:b.y;
+    float cx=shadow?c.sx:c.x, cy=shadow?c.sy:c.y;
+    float area=(bx-ax)*(cy-ay)-(by-ay)*(cx-ax);
+    if(fabsf(area)<.0001f || (!shadow && s.cullBackfaces && area>=0)) {
+        if(!shadow) stats_.culled++;
+        return;
+    }
+    int x0=std::max(0,int(std::min(ax,std::min(bx,cx))+.5f));
+    int x1=std::min(width_-1,int(std::max(ax,std::max(bx,cx))-.5f));
+    int y0=std::max(0,int(std::min(ay,std::min(by,cy))+.5f));
+    int y1=std::min(height_-1,int(std::max(ay,std::max(by,cy))-.5f));
+    if(x0>x1 || y0>y1) return;
     if(!shadow) stats_.triangles++;
-    float fd=0,fs=0;
-    if(!shadow && s.shading==Shading::Flat) {
-        Vec3 ab={b.position.x-a.position.x,b.position.y-a.position.y,b.position.z-a.position.z};
-        Vec3 ac={c.position.x-a.position.x,c.position.y-a.position.y,c.position.z-a.position.z};
-        lighting(cross(ac,ab),light,fd,fs);
-    }
-    const float invArea=1.f/area;
-    for(int y=y0;y<=y1;y++) for(int x=x0;x<=x1;x++) {
-        float px=x+.5f,py=y+.5f;
-        float u=((c.x-b.x)*(py-b.y)-(c.y-b.y)*(px-b.x))*invArea;
-        float v=((a.x-c.x)*(py-c.y)-(a.y-c.y)*(px-c.x))*invArea;
-        float w=1-u-v;
-        if(u<0||v<0||w<0) continue;
-        size_t index=size_t(y)*width_+x;
-        if(shadow) { color_[index]=rgb(4,6,9); continue; }
-        float iz=u*a.invz+v*b.invz+w*c.invz;
-        uint16_t z=uint16_t(clamp(iz*65535.f,1,65535));
-        if(z<=depth_[index]) continue;
-        depth_[index]=z; stats_.pixels++;
-        float d=fd,sp=fs;
-        if(s.shading==Shading::Gouraud) { d=u*a.diffuse+v*b.diffuse+w*c.diffuse; sp=u*a.specular+v*b.specular+w*c.specular; }
-        if(s.shading==Shading::Phong) {
-            // Perspective-correct interpolated normals, normalised per fragment.
-            float ua=u*a.invz/iz, vb=v*b.invz/iz, wc=w*c.invz/iz;
-            Vec3 n={ua*a.normal.x+vb*b.normal.x+wc*c.normal.x,ua*a.normal.y+vb*b.normal.y+wc*c.normal.y,ua*a.normal.z+vb*b.normal.z+wc*c.normal.z};
-            lighting(n,light,d,sp);
+    uint16_t flat=0;
+    if(!shadow && s.shading==Shading::Flat)
+        flat=pack(shade(normal(cross(sub(b.attr,a.attr),sub(c.attr,a.attr))),s));
+    // Incremental edge functions sampled at pixel centres.
+    float inv=1.f/area;
+    float du=(by-cy)*inv, dv=(cy-ay)*inv;
+    for(int y=y0;y<=y1;y++) {
+        float u=((cx-bx)*(y+.5f-by)-(cy-by)*(x0+.5f-bx))*inv;
+        float v=((ax-cx)*(y+.5f-cy)-(ay-cy)*(x0+.5f-cx))*inv;
+        int index=y*width_+x0;
+        for(int x=x0;x<=x1;x++,index++,u+=du,v+=dv) {
+            float w=1-u-v;
+            if(u<-.00001f || v<-.00001f || w<-.00001f) continue;
+            if(shadow) {
+                if(s.softShadow) depth_[index]=1;
+                else color_[index]=rgb(4,6,9);
+                continue;
+            }
+            float iz=u*a.invz+v*b.invz+w*c.invz;
+            uint16_t z=uint16_t(iz*65535.f);
+            if(z<=depth_[index]) continue;
+            depth_[index]=z; stats_.pixels++;
+            if(s.shading==Shading::Flat) { color_[index]=flat; continue; }
+            Vec3 attr={u*a.attr.x+v*b.attr.x+w*c.attr.x,
+                       u*a.attr.y+v*b.attr.y+w*c.attr.y,
+                       u*a.attr.z+v*b.attr.z+w*c.attr.z};
+            // For Phong, normalisation cancels the common perspective divisor.
+            color_[index]=pack(s.shading==Shading::Phong?shade(normal(attr),s):attr);
         }
-        float intensity=s.ambient+s.diffuse*d, white=255*s.specular*sp;
-        color_[index]=rgb(s.red*intensity+white,s.green*intensity+white,s.blue*intensity+white);
     }
+}
+
+bool OwnedMesh::knot(unsigned rings,unsigned sides) {
+    if(rings<12 || sides<3 || rings>200 || sides>200) return false;
+    vertices_.clear(); triangles_.clear();
+    vertices_.reserve(rings*sides); triangles_.reserve(2*rings*sides);
+    for(unsigned i=0;i<rings;i++) {
+        float t=2*PI*i/rings, u=2*t, v=3*t;
+        float r=.58f+.23f*cosf(v),dr=-.69f*sinf(v);
+        Vec3 p={r*cosf(u),r*sinf(u),.31f*sinf(v)};
+        Vec3 tangent=normal({dr*cosf(u)-2*r*sinf(u),dr*sinf(u)+2*r*cosf(u),.93f*cosf(v)});
+        Vec3 a=normal(cross(tangent,{0,0,1})),b=cross(tangent,a);
+        for(unsigned j=0;j<sides;j++) {
+            float angle=2*PI*j/sides;
+            Vec3 n=sub(mul(a,cosf(angle)),mul(b,-sinf(angle)));
+            vertices_.push_back({sub(p,mul(n,-.155f)),n});
+            uint16_t x=i*sides+j,y=i*sides+(j+1)%sides;
+            uint16_t z=(x+sides)%(rings*sides),q=(y+sides)%(rings*sides);
+            triangles_.push_back({x,y,z}); triangles_.push_back({y,q,z});
+        }
+    }
+    return true;
 }
 
 bool OwnedMesh::sphere(unsigned rings,unsigned segments) {
     if(rings<3||segments<3||rings>200||segments>200) return false;
     vertices_.clear(); triangles_.clear();
+    vertices_.reserve((rings+1)*(segments+1)); triangles_.reserve(rings*segments*2);
     for(unsigned i=0;i<=rings;i++) { float v=PI*i/rings;
         for(unsigned j=0;j<=segments;j++) { float u=2*PI*j/segments;
             Vec3 p={sinf(v)*cosf(u),cosf(v),sinf(v)*sinf(u)}; vertices_.push_back({p,p});
@@ -138,6 +211,7 @@ bool OwnedMesh::sphere(unsigned rings,unsigned segments) {
 bool OwnedMesh::torus(unsigned rings,unsigned sides) {
     if(rings<3||sides<3||rings>200||sides>200) return false;
     vertices_.clear(); triangles_.clear();
+    vertices_.reserve((rings+1)*(sides+1)); triangles_.reserve(rings*sides*2);
     for(unsigned i=0;i<=rings;i++) { float u=2*PI*i/rings;
         for(unsigned j=0;j<=sides;j++) { float v=2*PI*j/sides;
             Vec3 n={cosf(v)*cosf(u),sinf(v),cosf(v)*sinf(u)};

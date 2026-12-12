@@ -16,6 +16,10 @@ struct Settings {
     float ambient=0.16f, diffuse=0.75f, specular=0.7f;
     uint8_t red=80, green=165, blue=240;
     bool shadow=true, cullBackfaces=true;
+    Vec3 fillLight={1,.35f,-.65f}, fillRGB={0,0,0};
+    float rim=0, zoom=1;
+    bool softShadow=false;
+    uint8_t gloss=4; // exponent 2^gloss
 };
 struct Stats { uint32_t triangles=0, culled=0, pixels=0; };
 
@@ -31,19 +35,21 @@ public:
     size_t memoryBytes() const;
     Stats stats() const { return stats_; }
 private:
-    struct Projected { float x,y,invz; Vec3 position,normal; float diffuse,specular; };
+    struct Projected { float x,y,invz; Vec3 attr; float sx,sy; };
     int width_=0,height_=0;
     std::vector<uint16_t> color_,depth_;
     std::vector<Projected> transformed_;
-    std::vector<Vec3> shadow_;
+    Vec3 key_,half_,fill_;
+    Vec3 shade(Vec3 n,const Settings& s) const;
     Stats stats_;
-    void triangle(Projected a,Projected b,Projected c,const Settings& s,Vec3 light,bool shadow);
+    void triangle(const Projected& a,const Projected& b,const Projected& c,const Settings& s,bool shadow);
 };
 
 // Procedural meshes use unit sphere bounds and indexed, smooth normals.
 class OwnedMesh {
 public:
     bool sphere(unsigned rings=20,unsigned segments=32);
+    bool knot(unsigned rings=80,unsigned sides=10);
     bool torus(unsigned rings=32,unsigned sides=16);
     Mesh view() const { return {vertices_.data(),vertices_.size(),triangles_.data(),triangles_.size()}; }
 private:

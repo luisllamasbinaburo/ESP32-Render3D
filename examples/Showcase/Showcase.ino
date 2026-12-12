@@ -2,12 +2,16 @@
 #include <M5Unified.h>
 #include <esp_heap_caps.h>
 #include <Render3D.h>
-#include "Teapot.h"
+#include "Studio.h"
 
 using namespace render3d;
 constexpr int RENDER_W=160, RENDER_H=90, STRIP_ROWS=8;
 Renderer renderer;
-OwnedMesh sphere,torus;
+OwnedMesh storage;
+Mesh current;
+bool benchmark=false;
+int sample=0;
+uint16_t sourceX[320];
 Settings settings;
 uint16_t* strips[2]={nullptr,nullptr};
 int outW=0,outH=0,offsetY=0,model=0;
@@ -16,23 +20,25 @@ float yaw=0;
 uint32_t lastMs=0,reportMs=0,frames=0;
 uint64_t renderUs=0,displayUs=0;
 
-Mesh currentMesh() { return model==0?sphere.view():model==1?torus.view():Teapot; }
-const char* modelName() { return model==0?"sphere":model==1?"torus":"teapot"; }
 const char* modeName() { return settings.shading==Shading::Flat?"flat":settings.shading==Shading::Gouraud?"gouraud":"phong"; }
 
 void setup() {
     auto cfg=M5.config(); M5.begin(cfg); Serial.begin(115200);
     M5.Display.setRotation(1); M5.Display.fillScreen(TFT_BLACK);
     outW=M5.Display.width(); outH=outW*RENDER_H/RENDER_W;
-    if(outH>M5.Display.height() || !renderer.begin(RENDER_W,RENDER_H) || !sphere.sphere(24,36) || !torus.torus(40,20)) {
+    if(outW>320 || outH>M5.Display.height() || !renderer.begin(RENDER_W,RENDER_H)) {
         Serial.println("Display dimensions or allocation failed"); return;
     }
+    storage.sphere(24,36); // Reserve the largest mesh once.
+    current=studio::select(storage,0);
+    for(int x=0;x<outW;x++) sourceX[x]=x*RENDER_W/outW;
     offsetY=(M5.Display.height()-outH)/2;
     for(auto& p:strips) {
         p=static_cast<uint16_t*>(heap_caps_malloc(outW*STRIP_ROWS*sizeof(uint16_t),MALLOC_CAP_DMA|MALLOC_CAP_8BIT));
         if(!p) { Serial.println("DMA strip allocation failed"); return; }
     }
-    Serial.println("A: model, B: flat / Gouraud / Phong. Hold B: shadow on/off");
+    Serial.println("A: model, B: flat / Gouraud / Phong. Hold B: shadow on/off. Hold A: benchmark");
+    settings.softShadow=true;
     lastMs=reportMs=millis(); ready=true;
 }
 void pushFrame() {
@@ -41,7 +47,7 @@ void pushFrame() {
     for(int y=0;y<outH;y+=STRIP_ROWS) {
         int rows=std::min(STRIP_ROWS,outH-y); uint16_t* dst=strips[buffer]; buffer^=1;
         for(int j=0;j<rows;j++) for(int x=0;x<outW;x++) {
-            uint16_t c=src[((y+j)*RENDER_H/outH)*RENDER_W+x*RENDER_W/outW];
+            uint16_t c=src[((y+j)*RENDER_H/outH)*RENDER_W+sourceX[x]];
             *dst++=uint16_t((c<<8)|(c>>8));
         }
         M5.Display.pushImageDMA(0,offsetY+y,outW,rows,reinterpret_cast<const lgfx::swap565_t*>(strips[buffer^1]));
@@ -50,19 +56,45 @@ void pushFrame() {
 }
 void loop() {
     M5.update(); if(!ready) { delay(100); return; }
-    if(M5.BtnA.wasClicked()) model=(model+1)%3;
-    if(M5.BtnB.wasClicked()) settings.shading=static_cast<Shading>((static_cast<int>(settings.shading)+1)%3);
-    if(M5.BtnB.wasHold()) settings.shadow=!settings.shadow;
+    bool changed=false;
+    if(M5.BtnA.wasHold()) {
+        benchmark=!benchmark;
+        sample=0;
+        changed=true;
+    }
+    if(!benchmark) {
+        if(M5.BtnA.wasClicked()) { model=(model+1)%studio::count; changed=true; }
+        if(M5.BtnB.wasClicked()) {
+            settings.shading=static_cast<Shading>((static_cast<int>(settings.shading)+1)%3);
+            changed=true;
+        }
+        if(M5.BtnB.wasHold()) { settings.shadow=!settings.shadow; changed=true; }
+    }
+    if(benchmark && (changed || frames==0)) {
+        model=sample/6;
+        settings.shading=static_cast<Shading>((sample/2)%3);
+        settings.shadow=sample%2;
+        changed=true;
+    }
+    if(changed) {
+        current=studio::select(storage,model);
+        reportMs=lastMs=millis(); frames=0; renderUs=displayUs=0; yaw=0;
+    }
     uint32_t now=millis(),dt=now-lastMs; lastMs=now;
     yaw+=std::min(dt,100u)*0.0007f;
     if(yaw>6.2831853f) yaw-=6.2831853f;
-    uint32_t t=micros(); renderer.draw(currentMesh(),yaw,-.35f,settings); renderUs+=micros()-t;
+    uint32_t t=micros();
+    float pitch=studio::pose(settings,model,yaw);
+    if(!renderer.draw(current,yaw,pitch,settings)) { ready=false; Serial.println("Render failed"); return; }
+    renderUs+=micros()-t;
     t=micros(); pushFrame(); displayUs+=micros()-t; frames++;
+    now=millis();
     if(now-reportMs>=3000) {
-        Mesh mesh=currentMesh(); Stats stats=renderer.stats();
+        Mesh mesh=current; Stats stats=renderer.stats();
         Serial.printf("%s %s shadow=%d: %.1f FPS, render %.1f ms, display %.1f ms, %u vertices, %u triangles, %u visible, %u pixels, renderer %u bytes, free heap %u\n",
-          modelName(),modeName(),settings.shadow,frames*1000.f/(now-reportMs),renderUs/(frames*1000.f),displayUs/(frames*1000.f),
+          studio::name(model),modeName(),settings.shadow,frames*1000.f/(now-reportMs),renderUs/(frames*1000.f),displayUs/(frames*1000.f),
           unsigned(mesh.vertexCount),unsigned(mesh.triangleCount),unsigned(stats.triangles),unsigned(stats.pixels),unsigned(renderer.memoryBytes()),unsigned(ESP.getFreeHeap()));
-        frames=0; renderUs=displayUs=0; reportMs=now;
+        if(benchmark && ++sample==studio::count*6) { benchmark=false; Serial.println("Benchmark complete"); }
+        frames=0; renderUs=displayUs=0; reportMs=millis();
     }
 }

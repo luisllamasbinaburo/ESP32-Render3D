@@ -5,7 +5,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include "../../examples/Showcase/Teapot.h"
+#include "../../examples/Showcase/Studio.h"
 using namespace render3d;
 static void save(const char* path,const Renderer& r) {
     std::ofstream out(path,std::ios::binary);
@@ -19,6 +19,22 @@ static void save(const char* path,const Renderer& r) {
 int main(int argc,char** argv) {
     const char* dir=argc>1?argv[1]:"frames"; std::filesystem::create_directories(dir);
     Renderer renderer; if(!renderer.begin(160,90)) return 1;
+    if(argc>2 && std::string(argv[2])=="--studio") {
+        OwnedMesh storage;
+        Settings s; s.shading=Shading::Phong; s.softShadow=true;
+        for(int id=0;id<studio::count;id++) {
+            Mesh mesh=studio::select(storage,id);
+            for(int i=0;i<60;i++) {
+                float angle=i*.104719755f;
+                float pitch=studio::pose(s,id,angle);
+                if(!renderer.draw(mesh,angle,pitch,s)) return 2;
+                char path[512];
+                std::snprintf(path,sizeof(path),"%s/%s-%03d.ppm",dir,studio::name(id),i);
+                save(path,renderer);
+            }
+        }
+        return 0;
+    }
     OwnedMesh sphere,torus; sphere.sphere(24,36); torus.torus(40,20);
     Settings s; constexpr int frames=120;
     for(int shape=0;shape<3;shape++) for(int mode=0;mode<3;mode++) {
