@@ -44,37 +44,85 @@ size_t Renderer::memoryBytes() const {
 }
 
 bool Renderer::draw(const Mesh& mesh,float yaw,float pitch,const Settings& s) {
+    Instance object;
+    object.mesh=mesh; object.material=s; object.yaw=yaw; object.pitch=pitch;
+    clearFrame();
+    return render(object,false,false);
+}
+
+// Render all receivers first so that shadows cannot overwrite nearer objects.
+// Sharing the scratch array keeps peak storage proportional to the largest mesh.
+bool Renderer::drawScene(const Instance* objects,size_t count) {
+    if(!objects || !count || !width_) return false;
+    clearFrame();
+    bool blur=false;
+    for(size_t i=0;i<count;i++) {
+        const auto& s=objects[i].material;
+        if(!s.shadow) continue;
+        if(!render(objects[i],true,false)) return false;
+        blur|=s.softShadow;
+    }
+    if(blur) blurShadow();
+    for(size_t i=0;i<count;i++)
+        if(!render(objects[i],false,true)) return false;
+    return true;
+}
+
+bool Renderer::render(const Instance& object,bool receiverOnly,bool opaqueOnly) {
+    const auto& mesh=object.mesh;
+    const auto& s=object.material;
+    float yaw=object.yaw,pitch=object.pitch;
+    texture_=object.texture;
+    if(texture_.pixels && (!object.uv || !texture_.width || !texture_.height)) return false;
+    if(!(object.scale>0 && object.scale<=4)) return false;
     if (!width_ || !mesh.vertices || !mesh.triangles || !mesh.vertexCount ||
         mesh.vertexCount>65536 || !(s.zoom>0 && s.zoom<=2)) return false;
     for(size_t t=0;t<mesh.triangleCount;t++) {
         const Triangle& f=mesh.triangles[t];
         if(f.a>=mesh.vertexCount||f.b>=mesh.vertexCount||f.c>=mesh.vertexCount) return false;
     }
-    stats_={};
     if(mesh.vertexCount>transformed_.capacity()) transformed_.reserve(mesh.vertexCount);
     transformed_.resize(mesh.vertexCount);
     key_=normal(s.light);
     half_=normal({key_.x,key_.y,key_.z+1});
     fill_=normal(s.fillLight);
-    bool shadow=s.shadow && key_.y>.15f;
+    bool shadow=!opaqueOnly && s.shadow && key_.y>.15f;
+    if(receiverOnly && !shadow) return true;
     float sy=sinf(yaw),cy=cosf(yaw),sx=sinf(pitch),cx=cosf(pitch);
+    float sr=sinf(object.roll),cr=cosf(object.roll);
+    auto orient=[&](Vec3 v) {
+        Vec3 a=rotate(v,sy,cy,sx,cx);
+        if(object.roll==0) return a;
+        return Vec3{cr*a.x-sr*a.y,sr*a.x+cr*a.y,a.z};
+    };
     float focal=std::min(width_,height_)*1.48f*s.zoom;
     float ox=width_*.5f,oy=height_*.47f;
     float floorY=-1.05f/s.zoom;
     float slopeX=shadow?key_.x/key_.y:0, slopeZ=shadow?key_.z/key_.y:0;
     for(size_t i=0;i<mesh.vertexCount;i++) {
         const Vertex& v=mesh.vertices[i];
-        Vec3 p=rotate(v.position,sy,cy,sx,cx);
+        Vec3 p=orient(v.position);
         if(!(dot(p,p)<1.33f)) return false;
+        p={p.x*object.scale+object.translation.x,p.y*object.scale+object.translation.y,
+           p.z*object.scale+object.translation.z};
+        if(!(p.z<=2.45f && p.z>=-64 && fabsf(p.x)<=64 && fabsf(p.y)<=64)) return false;
         Projected& q=transformed_[i];
-        q.invz=1.f/(3.5f-p.z);
-        q.x=ox+p.x*focal*q.invz;
-        q.y=oy-p.y*focal*q.invz;
-        // Only one attribute is live in each shading mode.
-        if(s.shading==Shading::Flat) q.attr=p;
-        else {
-            Vec3 n=rotate(v.normal,sy,cy,sx,cx);
-            q.attr=s.shading==Shading::Gouraud?shade(normal(n),s):mul(n,q.invz);
+        if(!receiverOnly) {
+            q.invz=1.f/(3.5f-p.z);
+            q.x=ox+p.x*focal*q.invz;
+            q.y=oy-p.y*focal*q.invz;
+            // Only one attribute is live in each shading mode.
+            if(s.shading==Shading::Flat) q.attr=p;
+            else {
+                Vec3 n=orient(v.normal);
+                q.attr=s.shading==Shading::Gouraud?shade(normal(n),s):mul(n,q.invz);
+            }
+            // Shadow coordinates and UVs have disjoint lifetimes in drawScene.
+            if(texture_.pixels) {
+                if(!std::isfinite(object.uv[i].u) || !std::isfinite(object.uv[i].v)) return false;
+                q.sx=object.uv[i].u*q.invz;
+                q.sy=object.uv[i].v*q.invz;
+            }
         }
         if(shadow) {
             float t=std::max(0.f,p.y-floorY);
@@ -83,12 +131,6 @@ bool Renderer::draw(const Mesh& mesh,float yaw,float pitch,const Settings& s) {
             q.sy=oy-floorY*k;
         }
     }
-    for(int y=0;y<height_;y++) {
-        float v=float(y)/height_;
-        uint16_t c=rgb(9+20*v,14+23*v,27+26*v);
-        std::fill_n(color_.data()+y*width_,width_,c);
-    }
-    std::fill(depth_.begin(),depth_.end(),0);
     auto pass=[&](bool receiver) {
         for(size_t i=0;i<mesh.triangleCount;i++) {
             Triangle f=mesh.triangles[i];
@@ -98,30 +140,44 @@ bool Renderer::draw(const Mesh& mesh,float yaw,float pitch,const Settings& s) {
     if(shadow) {
         pass(true);
         if(s.softShadow) {
-            // Low byte holds coverage, high byte the horizontal blur.
-            // Reuse the depth buffer before drawing the opaque mesh.
-            int first=std::max(0,int(oy)-1);
-            for(int y=first;y<height_;y++) {
-                auto* row=depth_.data()+width_*y;
-                for(int x=1;x<width_-1;x++)
-                    row[x]|=((row[x-1]&255)+2*row[x]+row[x+1])<<8;
-            }
-            for(int y=first;y<height_;y++) {
-                int i=y*width_;
-                for(int x=0;x<width_;x++,i++) {
-                    int a=(depth_[i-width_]>>8)+2*(depth_[i]>>8);
-                    if(y+1<height_) a+=depth_[i+width_]>>8;
-                    if(a) {
-                        auto c=color_[i];
-                        color_[i]=rgb((c>>11)*8-a,((c>>5)&63)*4-1.6f*a,(c&31)*8-2.1f*a);
-                    }
-                }
-            }
-            std::fill(depth_.begin()+first*width_,depth_.end(),0);
+            if(!receiverOnly) blurShadow();
         }
     }
-    pass(false);
+    if(!receiverOnly) pass(false);
     return true;
+}
+
+void Renderer::clearFrame() {
+    stats_={};
+    for(int y=0;y<height_;y++) {
+        float v=float(y)/height_;
+        uint16_t c=rgb(9+20*v,14+23*v,27+26*v);
+        std::fill_n(color_.data()+y*width_,width_,c);
+    }
+    std::fill(depth_.begin(),depth_.end(),0);
+}
+
+void Renderer::blurShadow() {
+    // Low byte holds coverage, high byte the horizontal blur.
+    // Reuse the depth buffer before drawing the opaque mesh.
+    int first=std::max(0,int(height_*.47f)-1);
+    for(int y=first;y<height_;y++) {
+        auto* row=depth_.data()+width_*y;
+        for(int x=1;x<width_-1;x++)
+            row[x]|=((row[x-1]&255)+2*row[x]+row[x+1])<<8;
+    }
+    for(int y=first;y<height_;y++) {
+        int i=y*width_;
+        for(int x=0;x<width_;x++,i++) {
+            int a=(depth_[i-width_]>>8)+2*(depth_[i]>>8);
+            if(y+1<height_) a+=depth_[i+width_]>>8;
+            if(a) {
+                auto c=color_[i];
+                color_[i]=rgb((c>>11)*8-a,((c>>5)&63)*4-1.6f*a,(c&31)*8-2.1f*a);
+            }
+        }
+    }
+    std::fill(depth_.begin()+first*width_,depth_.end(),0);
 }
 
 void Renderer::triangle(const Projected& a,const Projected& b,const Projected& c,const Settings& s,bool shadow) {
@@ -161,12 +217,27 @@ void Renderer::triangle(const Projected& a,const Projected& b,const Projected& c
             uint16_t z=uint16_t(iz*65535.f);
             if(z<=depth_[index]) continue;
             depth_[index]=z; stats_.pixels++;
-            if(s.shading==Shading::Flat) { color_[index]=flat; continue; }
+            uint16_t tint=0xffff;
+            if(texture_.pixels) {
+                float k=1.f/iz;
+                float tu=(u*a.sx+v*b.sx+w*c.sx)*k;
+                float tv=(u*a.sy+v*b.sy+w*c.sy)*k;
+                unsigned tx=unsigned((tu-floorf(tu))*texture_.width)%texture_.width;
+                unsigned ty=unsigned((tv-floorf(tv))*texture_.height)%texture_.height;
+                tint=texture_.pixels[ty*texture_.width+tx];
+            }
+            auto modulate=[tint](uint16_t color) -> uint16_t {
+                if(tint==0xffff) return color;
+                return uint16_t((((color>>11)*(tint>>11)+15)/31)<<11 |
+                    ((((color>>5)&63)*((tint>>5)&63)+31)/63)<<5 |
+                    ((color&31)*(tint&31)+15)/31);
+            };
+            if(s.shading==Shading::Flat) { color_[index]=modulate(flat); continue; }
             Vec3 attr={u*a.attr.x+v*b.attr.x+w*c.attr.x,
                        u*a.attr.y+v*b.attr.y+w*c.attr.y,
                        u*a.attr.z+v*b.attr.z+w*c.attr.z};
             // For Phong, normalisation cancels the common perspective divisor.
-            color_[index]=pack(s.shading==Shading::Phong?shade(normal(attr),s):attr);
+            color_[index]=modulate(pack(s.shading==Shading::Phong?shade(normal(attr),s):attr));
         }
     }
 }

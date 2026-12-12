@@ -1,6 +1,10 @@
 # ESP32-Render3D
 
-A small software triangle renderer for ESP32 displays, with a desktop simulator and a showcase for M5Stack devices. It renders a depth-tested solid mesh with flat, Gouraud or per-pixel Phong shading, a key light, a coloured fill light and a projected floor shadow.
+A small software triangle renderer for ESP32 displays, with a desktop simulator and a showcase for M5Stack devices. It renders depth-tested solid meshes with flat, Gouraud or per-pixel Phong shading, a key light, a coloured fill light and a projected floor shadow.
+
+<p align="center"><img src="docs/images/orbit.gif" width="480" alt="A striped gas giant with rings and two orbiting moons"></p>
+
+The Orbit scene in version 0.3.0 draws four objects with a shared depth buffer and two procedural RGB565 textures. The planet and rings rotate in 3D while the moons pass in front and behind. See [Orbit.h](examples/Showcase/Orbit.h).
 
 <p align="center"><img src="docs/images/demo.gif" width="480" alt="A copper trefoil knot, teal teapot, violet torus and blue sphere rotating above projected shadows"></p>
 
@@ -21,7 +25,7 @@ A small software triangle renderer for ESP32 displays, with a desktop simulator 
 
 Install the M5Stack ESP32 board package and the M5Unified and M5GFX libraries. Open [Showcase.ino](examples/Showcase/Showcase.ino). The sketch was compiled with m5stack:esp32 2.0.8, M5Unified 0.3.1 and M5GFX 0.3.1 for M5StickC Plus and Core2. Physical hardware, frame rate and DMA behaviour remain to be tested.
 
-Button A changes between knot, teapot, torus and sphere. Button B cycles flat, Gouraud and Phong shading. Hold B to toggle shadows. Hold A to start or stop a benchmark sweep. Each of the four models runs for three seconds in each shading mode with shadows off and on. Leave the controls alone for about 72 seconds to capture all 24 reports. The animation uses elapsed time, so it rotates at the same speed even when rendering slows down.
+Button A changes between Orbit, knot, teapot, torus and sphere. Button B cycles flat, Gouraud and Phong shading. Hold B to toggle textures in Orbit or floor shadows in the other scenes. Hold A to start or stop a benchmark sweep. The benchmark runs the four studio models with shadows off and on, then Orbit with textures off and on. Each combination runs in all three shading modes. A full sweep takes about 90 seconds and prints 30 reports. The animation uses elapsed time, so it rotates at the same speed even when rendering slows down.
 
 The renderer works at **160 × 90**. The sketch scales the result to the display width in eight-row DMA strips and centres it vertically. On the StickC Plus, the image occupies 240 × 135. On the Core2, it occupies 320 × 180 with black borders.
 
@@ -62,15 +66,41 @@ const uint16_t* drawScene(float yawRadians, float pitchRadians) {
 
 `Mesh` also accepts arrays of `Vertex` and `Triangle` directly. Vertex positions and normals are floats, indices are 16-bit. Front faces use counter-clockwise winding when viewed from outside. Normals should point outwards. Keep the model within a radius of 1.15 around the origin. The fixed camera sits at z=3.5 and uses a fixed field of view. There is no general near-plane clipping, and malformed or out-of-range face indices make `draw` return false.
 
-Settings expose material RGB, ambient/diffuse/specular strength, directional light, shading mode, shadow and culling. Light and camera direction are in camera coordinates. Specular lighting uses a fixed camera direction and a shininess exponent of 2 raised to `gloss` (default 4, maximum 7). The receiver plane sits at y=-1.05 / zoom. The key light casts a shadow when its normalised Y component exceeds 0.15. Enable `softShadow` for a 3 × 3 weighted filter. It does not provide self-shadowing, shadows on arbitrary surfaces, or a shadow map. Transparent materials, textures and shadow maps are not implemented.
+Settings expose material RGB, ambient/diffuse/specular strength, directional light, shading mode, shadow and culling. Light and camera direction are in camera coordinates. Specular lighting uses a fixed camera direction and a shininess exponent of 2 raised to `gloss` (default 4, maximum 7). The receiver plane sits at y=-1.05 / zoom. The key light casts a shadow when its normalised Y component exceeds 0.15. Enable `softShadow` for a 3 × 3 weighted filter. It does not provide self-shadowing, shadows on arbitrary surfaces, or a shadow map. Materials are opaque.
 
 At 160 × 90, the color and depth buffers occupy 57,600 bytes. With the 925-vertex sphere and shadows enabled, the renderer reports about 87,200 bytes including projected-vertex storage. The procedural meshes, DMA strips, library objects and system allocations need additional RAM. `memoryBytes()` reports renderer-owned capacity, not total application memory. Rendering allocates or grows working buffers when a larger mesh is selected, and retains that capacity.
 
 The optional fill light adds diffuse colour. Set `fillLight` to its direction and `fillRGB` to its contribution in 0–255 channel units. Set `rim` to add a white grazing highlight and `zoom` to adjust the focal length (0 < zoom ≤ 2). The showcase shares its animated materials with the simulator through [Studio.h](examples/Showcase/Studio.h).
 
+## Drawing multiple objects
+
+```cpp
+// After setupScene(), keep both the texture and vertex arrays alive until drawScene returns.
+bool drawPair(float angle) {
+    render3d::Instance pair[2];
+    for (int i=0; i<2; ++i) {
+        pair[i].mesh=sphere.view();
+        pair[i].material=material;
+        pair[i].scale=.57f;
+        pair[i].translation={i?.46f:-.46f,0,i?.35f:0.f};
+        pair[i].yaw=angle;
+    }
+    pair[1].material.red=240;
+    return renderer.drawScene(pair,2);
+}
+```
+
+The renderer applies uniform scale, yaw, pitch and roll in radians, then translation. Use the same zoom for objects sharing a camera. The mesh must fit the local radius limit before scaling. Scale must be positive and at most 4. Transformed Z must stay between −64 and 2.45. X and Y must remain within ±64. An invalid scene returns false and may leave an incomplete frame.
+
+Set an instance's `texture` to `{pixels, width, height}` and `uv` to one UV per vertex. Supply RGB565 words in row-major order with the origin at the top left. The sampler uses perspective-correct interpolation, repeats in both axes and selects the nearest texel. Duplicate vertices at UV seams. The OBJ converter still imports geometry only. The texture modulates the final lit colour, including highlights.
+
+The scene pass draws all floor shadows before the opaque meshes. Screen-space shadow coordinates and texture coordinates reuse the same storage. A fresh 160 × 90 renderer uses 71,200 bytes for Orbit's buffers and scratch space, excluding the geometry, texture arrays, and DMA buffers. A renderer that has drawn a larger mesh retains its capacity.
+
+Run `./build/render3d_sim tools/simulator/frames --orbit` to measure the six Orbit combinations on the host and export 120 frames. The exported Phong animation plays at 20 FPS. Measure display performance separately on the board.
+
 ## Performance
 
-Median milliseconds per frame on the development PC, GCC 12.1 Release, five alternating runs of 120 frames at 160 × 90 with the original hard shadow and one light. These measurements exclude image export and DMA. The studio demo adds a moving key, fill light, rim and shadow filtering.
+Historical median milliseconds per frame on the development PC, GCC 12.1 Release, five alternating runs of 120 frames at 160 × 90 with the original hard shadow and one light. These measurements exclude image export and DMA. The studio demo adds a moving key, fill light, rim and shadow filtering.
 
 | Phong | 0.1.0 | 0.2.0 |
 |---|---:|---:|

@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include "../../examples/Showcase/Studio.h"
+#include "../../examples/Showcase/Orbit.h"
 using namespace render3d;
 static void save(const char* path,const Renderer& r) {
     std::ofstream out(path,std::ios::binary);
@@ -19,6 +20,28 @@ static void save(const char* path,const Renderer& r) {
 int main(int argc,char** argv) {
     const char* dir=argc>1?argv[1]:"frames"; std::filesystem::create_directories(dir);
     Renderer renderer; if(!renderer.begin(160,90)) return 1;
+    if(argc>2 && std::string(argv[2])=="--orbit") {
+        studio::Orbit orbit;
+        orbit.begin();
+        OwnedMesh globe;
+        globe.sphere(16,24);
+        Settings s;
+        for(int mode=0;mode<3;mode++) for(int texture=0;texture<2;texture++) {
+            s.shading=static_cast<Shading>(mode);
+            auto t=std::chrono::steady_clock::now();
+            for(int i=0;i<120;i++)
+                if(!orbit.draw(renderer,globe.view(),i*.05235988f,s,texture)) return 2;
+            double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t).count()/120;
+            std::printf("Orbit mode=%d texture=%d %.3f ms %zu bytes\n",mode,texture,ms,renderer.memoryBytes());
+        }
+        for(int i=0;i<120;i++) {
+            if(!orbit.draw(renderer,globe.view(),i*.05235988f,s,true)) return 2;
+            char path[512];
+            std::snprintf(path,sizeof(path),"%s/orbit-%03d.ppm",dir,i);
+            save(path,renderer);
+        }
+        return 0;
+    }
     if(argc>2 && std::string(argv[2])=="--studio") {
         OwnedMesh storage;
         Settings s; s.shading=Shading::Phong; s.softShadow=true;

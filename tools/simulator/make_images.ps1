@@ -21,3 +21,8 @@ magick -delay 5 -loop 0 @inputFrames -filter point -resize 300% -colors 192 -lay
 if ($LASTEXITCODE) { throw 'GIF encoding failed' }
 magick (Join-Path $frames 'knot-002.ppm') (Join-Path $frames 'teapot-000.ppm') (Join-Path $frames 'torus-005.ppm') (Join-Path $frames 'sphere-005.ppm') +append -sample 200% (Join-Path $images 'models.png')
 if ($LASTEXITCODE) { throw 'PNG encoding failed' }
+& $exe $frames --orbit
+if ($LASTEXITCODE) { throw 'Orbit simulation failed' }
+$orbit = 0..119 | ForEach-Object { Join-Path $frames ('orbit-{0:D3}.ppm' -f $_) }
+magick -delay 5 -loop 0 @orbit -sample 300% -colors 192 -layers Optimize (Join-Path $images 'orbit.gif')
+if ($LASTEXITCODE) { throw 'Orbit GIF encoding failed' }

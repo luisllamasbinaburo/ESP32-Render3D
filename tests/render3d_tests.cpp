@@ -39,6 +39,29 @@ int main() {
     CHECK(r.draw(knot.view(),0,.3f,s));
     CHECK(!std::equal(result.begin(),result.end(),r.pixels()));
     CHECK(r.memoryBytes()<=160u*90u*4u+800u*32u);
+    // Two instances share one mesh and must occlude independently of order.
+    Instance pair[2];
+    for(auto& o:pair) {
+        o.mesh={overlap,3,farFirst,1};
+        o.material.ambient=1; o.material.specular=o.material.diffuse=0;
+        o.material.red=o.material.green=o.material.blue=255;
+        o.material.softShadow=true;
+    }
+    const UV uv[]={{0,0},{1,0},{.5f,1}};
+    const uint16_t texels[]={0xf800,0x07e0};
+    pair[0].translation.z=.25f;
+    pair[0].uv=uv;
+    pair[0].texture={texels,2,1};
+    CHECK(r.drawScene(pair,2));
+    CHECK(r.pixels()[42*160+75]==0xf800);
+    CHECK(r.pixels()[42*160+85]==0x07e0);
+    result.assign(r.pixels(),r.pixels()+160*90);
+    std::swap(pair[0],pair[1]);
+    CHECK(r.drawScene(pair,2));
+    CHECK(std::equal(result.begin(),result.end(),r.pixels()));
+    pair[1].uv=nullptr;
+    CHECK(!r.drawScene(pair,2));
+    CHECK(!r.drawScene(nullptr,0));
     Vertex v[3]={{{0,0,0},{0,0,1}},{{.5f,0,0},{0,0,1}},{{0,.5f,0},{0,0,1}}};
     Triangle bad[]={{0,1,3}}; Mesh invalid={v,3,bad,1}; CHECK(!r.draw(invalid,0,0,s));
     CHECK(r.memoryBytes()>=160u*90u*4u);

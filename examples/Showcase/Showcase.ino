@@ -3,18 +3,26 @@
 #include <esp_heap_caps.h>
 #include <Render3D.h>
 #include "Studio.h"
+#include "Orbit.h"
 
 using namespace render3d;
 constexpr int RENDER_W=160, RENDER_H=90, STRIP_ROWS=8;
 Renderer renderer;
 OwnedMesh storage;
 Mesh current;
+studio::Orbit orbit;
+constexpr int ORBIT=studio::count;
+int model=ORBIT;
+void selectScene() {
+    if(model==ORBIT) { storage.sphere(16,24); current=storage.view(); }
+    else current=studio::select(storage,model);
+}
 bool benchmark=false;
 int sample=0;
 uint16_t sourceX[320];
 Settings settings;
 uint16_t* strips[2]={nullptr,nullptr};
-int outW=0,outH=0,offsetY=0,model=0;
+int outW=0,outH=0,offsetY=0;
 bool ready=false;
 float yaw=0;
 uint32_t lastMs=0,reportMs=0,frames=0;
@@ -30,14 +38,14 @@ void setup() {
         Serial.println("Display dimensions or allocation failed"); return;
     }
     storage.sphere(24,36); // Reserve the largest mesh once.
-    current=studio::select(storage,0);
+    orbit.begin(); selectScene();
     for(int x=0;x<outW;x++) sourceX[x]=x*RENDER_W/outW;
     offsetY=(M5.Display.height()-outH)/2;
     for(auto& p:strips) {
         p=static_cast<uint16_t*>(heap_caps_malloc(outW*STRIP_ROWS*sizeof(uint16_t),MALLOC_CAP_DMA|MALLOC_CAP_8BIT));
         if(!p) { Serial.println("DMA strip allocation failed"); return; }
     }
-    Serial.println("A: model, B: flat / Gouraud / Phong. Hold B: shadow on/off. Hold A: benchmark");
+    Serial.println("A: model, B: flat / Gouraud / Phong. Hold B: shadow or texture. Hold A: benchmark");
     settings.softShadow=true;
     lastMs=reportMs=millis(); ready=true;
 }
@@ -63,7 +71,7 @@ void loop() {
         changed=true;
     }
     if(!benchmark) {
-        if(M5.BtnA.wasClicked()) { model=(model+1)%studio::count; changed=true; }
+        if(M5.BtnA.wasClicked()) { model=(model+1)%(studio::count+1); changed=true; }
         if(M5.BtnB.wasClicked()) {
             settings.shading=static_cast<Shading>((static_cast<int>(settings.shading)+1)%3);
             changed=true;
@@ -77,24 +85,29 @@ void loop() {
         changed=true;
     }
     if(changed) {
-        current=studio::select(storage,model);
+        selectScene();
         reportMs=lastMs=millis(); frames=0; renderUs=displayUs=0; yaw=0;
     }
     uint32_t now=millis(),dt=now-lastMs; lastMs=now;
     yaw+=std::min(dt,100u)*0.0007f;
     if(yaw>6.2831853f) yaw-=6.2831853f;
     uint32_t t=micros();
-    float pitch=studio::pose(settings,model,yaw);
-    if(!renderer.draw(current,yaw,pitch,settings)) { ready=false; Serial.println("Render failed"); return; }
+    bool ok;
+    if(model==ORBIT) ok=orbit.draw(renderer,current,yaw,settings,settings.shadow);
+    else {
+        float pitch=studio::pose(settings,model,yaw);
+        ok=renderer.draw(current,yaw,pitch,settings);
+    }
+    if(!ok) { ready=false; Serial.println("Render failed"); return; }
     renderUs+=micros()-t;
     t=micros(); pushFrame(); displayUs+=micros()-t; frames++;
     now=millis();
     if(now-reportMs>=3000) {
         Mesh mesh=current; Stats stats=renderer.stats();
-        Serial.printf("%s %s shadow=%d: %.1f FPS, render %.1f ms, display %.1f ms, %u vertices, %u triangles, %u visible, %u pixels, renderer %u bytes, free heap %u\n",
-          studio::name(model),modeName(),settings.shadow,frames*1000.f/(now-reportMs),renderUs/(frames*1000.f),displayUs/(frames*1000.f),
-          unsigned(mesh.vertexCount),unsigned(mesh.triangleCount),unsigned(stats.triangles),unsigned(stats.pixels),unsigned(renderer.memoryBytes()),unsigned(ESP.getFreeHeap()));
-        if(benchmark && ++sample==studio::count*6) { benchmark=false; Serial.println("Benchmark complete"); }
+        Serial.printf("%s %s %s=%d: %.1f FPS, render %.1f ms, display %.1f ms, %u vertices, %u triangles, %u visible, %u pixels, renderer %u bytes, free heap %u\n",
+          model==ORBIT?"orbit":studio::name(model),modeName(),model==ORBIT?"texture":"shadow",settings.shadow,frames*1000.f/(now-reportMs),renderUs/(frames*1000.f),displayUs/(frames*1000.f),
+          unsigned(mesh.vertexCount+(model==ORBIT?432:0)),unsigned(mesh.triangleCount+(model==ORBIT?664:0)),unsigned(stats.triangles),unsigned(stats.pixels),unsigned(renderer.memoryBytes()),unsigned(ESP.getFreeHeap()));
+        if(benchmark && ++sample==(studio::count+1)*6) { benchmark=false; Serial.println("Benchmark complete"); }
         frames=0; renderUs=displayUs=0; reportMs=millis();
     }
 }

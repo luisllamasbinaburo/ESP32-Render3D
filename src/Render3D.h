@@ -21,6 +21,19 @@ struct Settings {
     bool softShadow=false;
     uint8_t gloss=4; // exponent 2^gloss
 };
+struct UV { float u,v; };
+struct Texture {
+    const uint16_t* pixels;
+    uint16_t width,height;
+};
+struct Instance {
+    Mesh mesh{};
+    Settings material{};
+    Vec3 translation={0,0,0};
+    float scale=1, yaw=0, pitch=0, roll=0;
+    const UV* uv=nullptr; // One pair per vertex. Texture coordinates repeat.
+    Texture texture{};
+};
 struct Stats { uint32_t triangles=0, culled=0, pixels=0; };
 
 // Software renderer. Camera is at (0,0,3.5), looking towards the origin.
@@ -29,6 +42,7 @@ class Renderer {
 public:
     bool begin(int width,int height);
     bool draw(const Mesh& mesh,float yaw,float pitch,const Settings& settings);
+    bool drawScene(const Instance* objects,size_t count);
     const uint16_t* pixels() const { return color_.data(); }
     int width() const { return width_; }
     int height() const { return height_; }
@@ -42,6 +56,10 @@ private:
     Vec3 key_,half_,fill_;
     Vec3 shade(Vec3 n,const Settings& s) const;
     Stats stats_;
+    void clearFrame();
+    void blurShadow();
+    bool render(const Instance& object,bool receiverOnly,bool opaqueOnly);
+    Texture texture_{};
     void triangle(const Projected& a,const Projected& b,const Projected& c,const Settings& s,bool shadow);
 };
 
